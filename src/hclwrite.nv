@@ -1,0 +1,156 @@
+// hclwrite — a body back to the native syntax.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE LAYOUT IS CANONICAL, AND A ROUND TRIP IS NOT BYTE FOR BYTE.  This
+// writer produces one layout: two spaces of indentation per level, one
+// space either side of an `=`, one blank line between blocks and none
+// between attributes, no column alignment, and a trailing newline.  A
+// file that was already written that way comes back unchanged; a file
+// that was not comes back canonical.
+//
+// That is a decision and not a shortfall, and the alternative is worth
+// naming.  A writer that preserved the original bytes would have to
+// carry every token's whitespace through the body, and then every
+// caller that CHANGED something would have to decide what happens to
+// the whitespace around it.  The tool this package is for reads a file,
+// answers questions about it, and sometimes writes a changed one; a
+// canonical layout means the diff of that change shows the change.
+//
+// WHAT IS PRESERVED: the order of items, the comments above them, the
+// exact digits of every number, whether each block label was quoted,
+// and whether a string was a template.  Those are the five things a
+// reviewer would notice.
+//
+// WHAT IS NOT: blank lines the author wrote, alignment of `=` across a
+// group of attributes, comments on the same line as an item, and the
+// choice between `#` and `//` — comments are written back with `#`,
+// which is the form HCL's own formatter produces.
+
+// The body as HCL's native syntax.
+//
+// Ends with a newline.  An empty body is the empty string.
+//
+// ```novo
+// use hclbody
+// use hclwrite
+//
+// fn main() [io]
+//     println(hclwrite.write(hclbody.body()))   // (empty)
+// ```
+pub fn write(body: HclBody) -> Str []
+    todo("hcl-nv.hclwrite.write")
+
+// The body as native syntax, indented as if it were nested this deep.
+//
+// For a caller assembling a file out of pieces, and for showing one
+// block in a message with the surrounding indentation it would have.
+pub fn write_indented(body: HclBody, depth: Int) -> Str []
+    todo("hcl-nv.hclwrite.write_indented")
+
+// One block as native syntax, with its comments above it.
+//
+// ```novo
+// use hclbody
+// use hclwrite
+//
+// fn main() [io]
+//     println(hclwrite.write_block(hclbody.block("terraform", [])))
+// ```
+pub fn write_block(b: HclBlock) -> Str []
+    todo("hcl-nv.hclwrite.write_block")
+
+// One attribute as native syntax, with its comments above it.
+//
+// ```novo
+// use hclbody
+// use hclexpr
+// use hclwrite
+//
+// fn main() [io]
+//     println(hclwrite.write_attr(hclbody.attribute("a", hclexpr.literal(HclBool(true)))))
+// ```
+pub fn write_attr(a: HclAttribute) -> Str []
+    todo("hcl-nv.hclwrite.write_attr")
+
+// Whether the text is already what `write` would produce for the body
+// it parses to.
+//
+// The question a formatter's `--check` mode asks.  False for text that
+// does not parse at all, because a file that is not HCL is not
+// canonical HCL either.
+//
+// ```novo
+// use hclwrite
+//
+// fn main() [io]
+//     println("${hclwrite.is_canonical("a = 1\n")}")   // true
+// ```
+pub fn is_canonical(text: Str) -> Bool []
+    todo("hcl-nv.hclwrite.is_canonical")
+
+// The text reformatted: parsed and written back.
+//
+// `HclFault` when the text does not parse or holds a construct outside
+// the subset — a formatter that silently dropped a function call would
+// delete it from somebody's file, which is the worst thing a formatter
+// can do.
+//
+// ```novo
+// use hclwrite
+//
+// fn main() [io]
+//     match hclwrite.format("a=1\n")
+//         Ok(t)  => println(t)   // a = 1
+//         Err(e) => println(e.message())
+// ```
+pub fn format(text: Str) -> Result<Str, HclFault> []
+    todo("hcl-nv.hclwrite.format")
+
+// A block label as it must be written: quoted when it is not an HCL
+// identifier, and quoted when the block was read with it quoted.
+//
+// The rule behind the `quoted` list on `HclBlock`, exposed, because a
+// caller building a block by hand needs to know when it has no choice.
+//
+// ```novo
+// use hclwrite
+//
+// fn main() [io]
+//     println(hclwrite.label_source("aws_instance", false))   // aws_instance
+//     println(hclwrite.label_source("has space", false))      // "has space"
+// ```
+pub fn label_source(label: Str, quoted: Bool) -> Str []
+    todo("hcl-nv.hclwrite.label_source")
+
+// A string as an HCL quoted template, escaped.
+//
+// `"` becomes `\"`, `\` becomes `\\`, a newline becomes `\n`, and — the
+// one everybody forgets — a literal `${` becomes `$${`, because
+// otherwise the string would come back as an interpolation.
+//
+// ```novo
+// use hclwrite
+//
+// fn main() [io]
+//     println(hclwrite.quote("a\"b"))
+// ```
+pub fn quote(s: Str) -> Str []
+    todo("hcl-nv.hclwrite.quote")
+
+// How many spaces one level of indentation costs.
+//
+// Two, which is what HCL's own formatter produces.  A function rather
+// than an option, because a writer with a choice produces two file
+// shapes and the whole value of a canonical layout is that there is
+// one.
+//
+// ```novo
+// use hclwrite
+//
+// fn main() [io]
+//     println("${hclwrite.indent_width()}")   // 2
+// ```
+pub fn indent_width() -> Int []
+    todo("hcl-nv.hclwrite.indent_width")

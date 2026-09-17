@@ -1,0 +1,162 @@
+// hclparse — the native syntax, read to a body.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// ONE PASS, AND IT STOPS AT THE FIRST FAULT.  A configuration file is
+// small and a person is looking at it, so a parser that recovered and
+// carried on would be offering a list of consequences of one mistake.
+// The first fault carries its line and column, and
+// `hclerror.line_text` cuts the line out for the message.
+//
+// WHAT IS READ.  The whole of HCL's native syntax grammar EXCEPT the
+// four expression forms that need evaluating — function calls,
+// operators, `for` expressions and splats — and the `dynamic` block,
+// which generates blocks from a collection and is therefore evaluation
+// in a block's clothes.  Each of those is a named refusal at the
+// position it appears, and `hclerror.is_unsupported` tells them apart
+// from a syntax error.
+//
+// HEREDOCS ARE READ, BOTH FORMS.  `<<EOT` keeps every line as written;
+// `<<-EOT` strips the common leading whitespace, using the least
+// indented line as the measure, which is HCL's own rule.  A heredoc
+// with interpolation in it is an `HclTemplate`, like a quoted one; a
+// heredoc without is an `HclLiteral` holding the text.
+//
+// COMMENTS ARE KEPT, ATTACHED TO THE ITEM BELOW THEM.  `#` and `//`
+// both start a line comment and `/* */` spans lines.  A comment on the
+// same line as an item, after it, is dropped — there is nowhere on a
+// one-item-one-comment-list model to put it, and stating that is better
+// than pretending otherwise.
+
+// The body of a whole file.
+//
+// ```novo
+// use hclparse
+// use hclbody
+//
+// fn main() [io]
+//     match hclparse.parse("region = \"eu-north-1\"\n")
+//         Err(e) => println("bad HCL: ${e.message()}")
+//         Ok(b)  => println("${hclbody.item_count(b)}")   // 1
+// ```
+pub fn parse(source: Str) -> Result<HclBody, HclFault> []
+    todo("hcl-nv.hclparse.parse")
+
+// One expression, from text that is only an expression.
+//
+// For the caller that has an expression out of somewhere else — a
+// command-line `-var` argument, a field of a JSON document, a test —
+// and for reading an interpolation's body out of a template.
+//
+// ```novo
+// use hclparse
+// use hclexpr
+//
+// fn main() [io]
+//     match hclparse.parse_expr("var.region")
+//         Err(e) => println(e.message())
+//         Ok(e)  => println(hclexpr.kind_name(e))   // ref
+// ```
+pub fn parse_expr(source: Str) -> Result<HclExpr, HclFault> []
+    todo("hcl-nv.hclparse.parse_expr")
+
+// Whether the text parses, with no body built.
+//
+// What a linter checking a directory of files asks first, and what a
+// caller that only wants a yes or a no asks instead of throwing a body
+// away.
+//
+// ```novo
+// use hclparse
+//
+// fn main() [io]
+//     println("${hclparse.is_valid("a = 1\n")}")   // true
+// ```
+pub fn is_valid(source: Str) -> Bool []
+    todo("hcl-nv.hclparse.is_valid")
+
+// Every construct in the text that is good HCL and outside this
+// package's subset, in source order.
+//
+// THE FUNCTION THAT MAKES THE SUBSET USABLE.  A tool handed a directory
+// of files needs to know which of them it can work with BEFORE it
+// starts, and a parse that stops at the first refusal answers only one
+// file at a time.  This walks the whole text and reports every one.
+//
+// A syntax error stops it, because a file that does not parse has no
+// reliable answer to give.
+//
+// ```novo
+// use hclparse
+//
+// fn main() [io]
+//     match hclparse.unsupported("a = max(1, 2)\n")
+//         Err(e) => println("bad HCL: ${e.message()}")
+//         Ok(fs) => println("${list.len(fs)}")   // 1
+// ```
+pub fn unsupported(source: Str) -> Result<[HclFault], HclFault> []
+    todo("hcl-nv.hclparse.unsupported")
+
+// The body of a file, with the unsupported constructs reported rather
+// than fatal.
+//
+// The attributes whose expressions could not be represented are
+// DROPPED from the body and named in `skipped`, so a caller reading the
+// twenty attributes it understands is not stopped by the one it does
+// not.  A tool that summarises a configuration wants this; a tool that
+// rewrites one must use `parse`, because writing back a body with
+// attributes missing would delete them from the file.
+//
+// ```novo
+// use hclparse
+// use hclbody
+//
+// fn main() [io]
+//     match hclparse.parse_partial("a = 1\nb = max(1, 2)\n")
+//         Err(e) => println(e.message())
+//         Ok(p)  => println("${hclbody.item_count(p.body)} kept, ${list.len(p.skipped)} skipped")
+// ```
+pub fn parse_partial(source: Str) -> Result<HclPartial, HclFault> []
+    todo("hcl-nv.hclparse.parse_partial")
+
+// A body read with the unsupported constructs left out.
+pub struct HclPartial
+    // What was read.
+    body: HclBody
+    // What was not, each at its position.
+    skipped: [HclFault]
+
+// The tokens of a heredoc's body, with `<<-`'s indentation rule already
+// applied.
+//
+// HCL's rule for the indented form is that the LEAST indented line sets
+// the amount stripped from every line, including lines that are blank.
+// It is the one piece of the lexical grammar a caller may need without
+// a parse — a tool showing a heredoc's content, a test — and it is the
+// piece everybody implements slightly differently.
+//
+// ```novo
+// use hclparse
+//
+// fn main() [io]
+//     println(hclparse.strip_heredoc_indent("    a\n      b\n"))
+// ```
+pub fn strip_heredoc_indent(text: Str) -> Str []
+    todo("hcl-nv.hclparse.strip_heredoc_indent")
+
+// Whether a name is an HCL identifier: a letter or `_`, then letters,
+// digits, `-` and `_`.
+//
+// The rule a block label and an attribute name are held to, and the one
+// that decides whether a writer must quote a label.
+//
+// ```novo
+// use hclparse
+//
+// fn main() [io]
+//     println("${hclparse.is_identifier("aws-instance")}")   // true
+//     println("${hclparse.is_identifier("2fast")}")          // false
+// ```
+pub fn is_identifier(name: Str) -> Bool []
+    todo("hcl-nv.hclparse.is_identifier")

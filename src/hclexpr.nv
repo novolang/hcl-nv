@@ -1,0 +1,239 @@
+// hclexpr — the expression subset, and the line drawn around it.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE SUBSET IS THE PACKAGE'S ONE REAL DECISION.  HCL's expression
+// language has literals, collections, references, indexes,
+// conditionals, templates, operators, function calls, `for`
+// expressions and splats.  The first six have a meaning you can write
+// down without running anything.  The last four do not: an operator
+// needs its operands' values, a call needs a function table somebody
+// assembled, a `for` needs a collection to iterate, a splat needs to
+// know how long that collection is.
+//
+// So this package represents the first six and REFUSES the last four by
+// name, at the position they appear.  `hclerror.is_unsupported` tells a
+// caller which kind of refusal it got, because the two mean opposite
+// things to whoever is reading the message: a syntax error means the
+// file is wrong, and this means the file is right and this is not the
+// tool for it.
+//
+// The alternative was to represent them and refuse to evaluate them,
+// and it is worse: a tool that could hold `max(var.a, var.b)` but never
+// answer anything about it would let a caller build a pipeline that
+// works until the day somebody writes a function call.  Refusing at the
+// parse puts the discovery at the earliest possible moment.
+//
+// A TEMPLATE IS ITS SOURCE TEXT.  `"hello ${var.name}"` has no value
+// without a scope, so it is not an `HclValue`; it is an `HclTemplate`
+// carrying the text between the quotes, interpolation markers and all.
+// A caller that wants to know what a template refers to reads that
+// text; a caller that wants its value has a scope and an evaluator, and
+// neither is here.  A quoted string with NO interpolation is a plain
+// `HclLiteral`, because there is nothing left to resolve.
+
+// One step of a traversal: what follows a reference's root.
+pub enum HclStep
+    // `.name` — an attribute of whatever came before.
+    HclGetAttr(name: Str)
+    // `[key]` where the key is a literal, which is the only index this
+    // package can hold: an index whose key is itself a reference is an
+    // `HclIndexExpr`.
+    HclIndexStep(key: HclValue)
+
+// An expression.
+//
+// Seven arms, which are HCL's expression grammar minus the four that
+// need evaluating.
+pub enum HclExpr
+    // A literal: `null`, `true`, a number, a string with no
+    // interpolation.
+    HclLiteral(v: HclValue)
+    // A tuple constructor whose elements are expressions: `[a, 1]`.
+    //
+    // A SEPARATE ARM FROM `HclTuple`, which is a tuple of VALUES.  A
+    // tuple every element of which is a literal has a value; one
+    // holding a reference does not, and a single type would have made
+    // that difference invisible.
+    HclTupleExpr(items: [HclExpr])
+    // An object constructor whose keys and values are expressions:
+    // `{ a = var.b }`.
+    HclObjectExpr(entries: [HclExprEntry])
+    // A reference: a root name and the traversal after it —
+    // `var.region`, `aws_instance.web.id`, `local.tags["env"]`.
+    HclRef(root: Str, steps: [HclStep])
+    // An index whose key is an expression rather than a literal:
+    // `local.m[var.k]`.
+    HclIndexExpr(target: HclExpr, key: HclExpr)
+    // A conditional: `cond ? a : b`.
+    //
+    // Its condition is a reference or a literal and never an operator
+    // expression, because operators are outside the subset.  A file
+    // whose conditional tests `var.x == "y"` is
+    // `HclOperatorUnsupported` at the `==`.
+    HclConditional(cond: HclExpr, yes: HclExpr, no: HclExpr)
+    // A template with interpolation in it, as its source text between
+    // the delimiters.  A quoted template and a heredoc both arrive
+    // here, and `is_heredoc` says which.
+    HclTemplate(raw: Str, is_heredoc: Bool)
+
+// One entry of an object constructor.
+pub struct HclExprEntry
+    // The key expression.  A bare identifier key arrives as an
+    // `HclLiteral` holding the string, which is what HCL's own
+    // evaluation does with it.
+    key: HclExpr
+    // The value expression.
+    value: HclExpr
+
+// The kind's name: `"literal"`, `"tuple"`, `"object"`, `"ref"`,
+// `"index"`, `"conditional"`, `"template"`.
+//
+// What `HclNotLiteral` reports, and what a caller printing an
+// expression's shape uses.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println(hclexpr.kind_name(HclRef("var", [])))   // ref
+// ```
+pub fn kind_name(e: HclExpr) -> Str []
+    todo("hcl-nv.hclexpr.kind_name")
+
+// Whether the expression has a value with no scope at all.
+//
+// True for a literal, and for a tuple or object every part of which is
+// itself literal.  False for a reference, an index, a conditional and a
+// template — and false for a tuple holding one of those, which is the
+// case a shallow check would get wrong.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println("${hclexpr.is_literal(HclLiteral(HclNull))}")   // true
+//     println("${hclexpr.is_literal(HclRef("var", []))}")     // false
+// ```
+pub fn is_literal(e: HclExpr) -> Bool []
+    todo("hcl-nv.hclexpr.is_literal")
+
+// The value of a literal expression, or `HclNotLiteral` naming the kind
+// that stopped it.
+//
+// THE ONE FUNCTION THAT CROSSES FROM SYNTAX TO VALUE, and the reason it
+// is a `Result` rather than an option: a caller told `None` would still
+// have to find out why, and the answer — "there is a reference at
+// `var.region`" — is the whole message.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     match hclexpr.value_of(HclRef("var", []))
+//         Ok(_)  => println("this cannot happen — a reference has no value")
+//         Err(e) => println(e.message())
+// ```
+pub fn value_of(e: HclExpr) -> Result<HclValue, HclFault> []
+    todo("hcl-nv.hclexpr.value_of")
+
+// An expression that is a literal of this value.
+pub fn literal(v: HclValue) -> HclExpr []
+    todo("hcl-nv.hclexpr.literal")
+
+// One object-constructor entry.
+pub fn expr_entry(key: HclExpr, value: HclExpr) -> HclExprEntry []
+    todo("hcl-nv.hclexpr.expr_entry")
+
+// A reference from a root and a dotted path of attribute names.
+//
+// The shape almost every reference in a real file has, without building
+// the step list by hand.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println(hclexpr.ref_source(hclexpr.reference("var", ["region"])))
+// ```
+pub fn reference(root: Str, path: [Str]) -> HclExpr []
+    todo("hcl-nv.hclexpr.reference")
+
+// The reference as it is written: `var.region`,
+// `local.tags["env"]`.
+//
+// `""` for an expression that is not a reference.
+pub fn ref_source(e: HclExpr) -> Str []
+    todo("hcl-nv.hclexpr.ref_source")
+
+// The root name of a reference, or `""`.
+//
+// In Terraform's vocabulary this is `var`, `local`, `data`, `module`,
+// `each`, or a resource type. A caller building a dependency graph
+// starts here.
+pub fn ref_root(e: HclExpr) -> Str []
+    todo("hcl-nv.hclexpr.ref_root")
+
+// Every reference anywhere inside an expression, in source order.
+//
+// WHAT A CONFIGURATION TOOL ACTUALLY WANTS from a package that does not
+// evaluate: which other objects does this attribute depend on.  A
+// dependency graph, a rename, an unused-variable check and a
+// "where is this used" search are all this function plus a walk.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println("${list.len(hclexpr.references(HclLiteral(HclNull)))}")   // 0
+// ```
+pub fn references(e: HclExpr) -> [HclExpr] []
+    todo("hcl-nv.hclexpr.references")
+
+// Every reference written inside a template's interpolations, in source
+// order.
+//
+// A template is held as text, so the references inside it would
+// otherwise be invisible to `references` — and a template is exactly
+// where a configuration file puts most of them.  This scans that text.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     let refs = hclexpr.template_references("hello \${var.name}")
+//     println("${list.len(refs)}")   // 1
+// ```
+pub fn template_references(raw: Str) -> [Str] []
+    todo("hcl-nv.hclexpr.template_references")
+
+// Whether a template's text contains an interpolation or a directive at
+// all.
+//
+// A quoted string with none is read as an `HclLiteral`, so this is the
+// rule the parser applies, exposed for a caller checking text it built
+// itself.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println("${hclexpr.has_interpolation("plain text")}")   // false
+// ```
+pub fn has_interpolation(raw: Str) -> Bool []
+    todo("hcl-nv.hclexpr.has_interpolation")
+
+// The expression as HCL's native source text, on one line.
+//
+// A template comes back inside its own delimiters, so the text this
+// answers parses back to an equal expression.
+//
+// ```novo
+// use hclexpr
+//
+// fn main() [io]
+//     println(hclexpr.to_source(HclLiteral(HclBool(true))))   // true
+// ```
+pub fn to_source(e: HclExpr) -> Str []
+    todo("hcl-nv.hclexpr.to_source")

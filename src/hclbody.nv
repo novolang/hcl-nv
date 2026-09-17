@@ -1,0 +1,244 @@
+// hclbody — the document: a body of attributes and blocks.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// WHAT HCL'S STRUCTURE IS, AND WHY IT IS SO SMALL.  An HCL file is a
+// BODY.  A body holds ATTRIBUTES, each a name, an `=` and an
+// expression, and BLOCKS, each a type, zero or more labels, and a body
+// of its own.  That is the whole structure; everything else in a
+// configuration file is an expression inside an attribute.
+//
+// HCL itself assigns no meaning to a block type or a label.  `resource
+// "aws_instance" "web" { … }` is a block of type `resource` with two
+// labels, and the fact that the first label is a resource type is
+// Terraform's convention and not HCL's.  A package that read the
+// convention would be a Terraform parser; this one reads the file, and
+// a Terraform parser is one function on top of it.
+//
+// ITEMS ARE ONE LIST, NOT TWO.  A body's attributes and blocks are
+// interleaved in source order, and a writer that emitted all the
+// attributes and then all the blocks would rewrite every file it
+// touched.  `HclItem` is that one list; `attributes` and `blocks` are
+// filters over it for the readers that only want one kind.
+//
+// COMMENTS TRAVEL WITH THE ITEM BELOW THEM.  A configuration file's
+// comments are the part a reviewer reads, and a round trip that
+// dropped them would be a round trip nobody would run twice.  Blank
+// lines and column alignment are NOT preserved, and that is stated
+// rather than discovered: the writer produces one canonical layout.
+
+// One thing in a body: an attribute or a block.
+pub enum HclItem
+    // `name = expression`.
+    HclAttr(a: HclAttribute)
+    // `type "label" "label" { … }`.
+    HclBlockItem(b: HclBlock)
+
+// A body: the items of a file, or of one block.
+pub struct HclBody
+    // The attributes and blocks, in source order.
+    items: [HclItem]
+
+// `name = expression`, with the comments written above it.
+pub struct HclAttribute
+    // The attribute's name.
+    name: Str
+    // Its expression.
+    value: HclExpr
+    // The comment lines directly above it, each without its `#` or `//`
+    // marker and without the newline.  Empty when there were none.
+    comments: [Str]
+    // Where the name starts.
+    at: HclPos
+
+// `type "label" … { body }`, with the comments written above it.
+pub struct HclBlock
+    // The block type: `resource`, `variable`, `terraform`.
+    kind: Str
+    // The labels, in order.  A quoted label arrives with its quotes
+    // removed, and a bare identifier label arrives as itself; `quoted`
+    // says which each was, because HCL permits both and a round trip
+    // has to put them back.
+    labels: [Str]
+    // Whether each label was written quoted.  The same length as
+    // `labels`.
+    quoted: [Bool]
+    // The block's own body.
+    body: HclBody
+    // The comment lines directly above it.
+    comments: [Str]
+    // Where the block type starts.
+    at: HclPos
+
+// An empty body.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     println("${hclbody.item_count(hclbody.body())}")   // 0
+// ```
+pub fn body() -> HclBody []
+    todo("hcl-nv.hclbody.body")
+
+// A body from items, in the order given.
+pub fn body_of(items: [HclItem]) -> HclBody []
+    todo("hcl-nv.hclbody.body_of")
+
+// An attribute with no comments above it, at the start of the text.
+//
+// ```novo
+// use hclbody
+// use hclexpr
+//
+// fn main() [io]
+//     let a = hclbody.attribute("region", hclexpr.literal(HclString("eu-north-1")))
+//     println(a.name)   // region
+// ```
+pub fn attribute(name: Str, value: HclExpr) -> HclAttribute []
+    todo("hcl-nv.hclbody.attribute")
+
+// A block with quoted labels, no comments and an empty body.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     let b = hclbody.block("resource", ["aws_instance", "web"])
+//     println("${list.len(b.labels)}")   // 2
+// ```
+pub fn block(kind: Str, labels: [Str]) -> HclBlock []
+    todo("hcl-nv.hclbody.block")
+
+// `b` with a different body.
+pub fn with_body(b: HclBlock, body: HclBody) -> HclBlock []
+    todo("hcl-nv.hclbody.with_body")
+
+// `b` with comment lines above it.
+pub fn with_comments(b: HclBlock, comments: [Str]) -> HclBlock []
+    todo("hcl-nv.hclbody.with_comments")
+
+// `a` with comment lines above it.
+pub fn attr_with_comments(a: HclAttribute, comments: [Str]) -> HclAttribute []
+    todo("hcl-nv.hclbody.attr_with_comments")
+
+// `body` with one more item at the end.
+pub fn append(body: HclBody, item: HclItem) -> HclBody []
+    todo("hcl-nv.hclbody.append")
+
+// How many items the body has.
+pub fn item_count(body: HclBody) -> Int []
+    todo("hcl-nv.hclbody.item_count")
+
+// Every attribute of the body, in source order.
+pub fn attributes(body: HclBody) -> [HclAttribute] []
+    todo("hcl-nv.hclbody.attributes")
+
+// Every block of the body, in source order.
+pub fn blocks(body: HclBody) -> [HclBlock] []
+    todo("hcl-nv.hclbody.blocks")
+
+// The attribute of a name, or `HclNoSuchName`.
+//
+// The FIRST with that name.  HCL's own evaluation refuses a body with
+// two attributes of one name, and the parser reports it, so a body that
+// reached here with two is one the caller chose to keep.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     match hclbody.attr(hclbody.body(), "region")
+//         Ok(_)  => println("this cannot happen — the body is empty")
+//         Err(e) => println(e.message())
+// ```
+pub fn attr(body: HclBody, name: Str) -> Result<HclAttribute, HclFault> []
+    todo("hcl-nv.hclbody.attr")
+
+// The same lookup as an option.
+pub fn lookup_attr(body: HclBody, name: Str) -> ?HclAttribute []
+    todo("hcl-nv.hclbody.lookup_attr")
+
+// The value of an attribute, when it is literal.
+//
+// `HclNoSuchName` when there is no such attribute, and `HclNotLiteral`
+// when there is one and its expression needs a scope.  THE CALL A
+// CONFIGURATION READER MAKES MOST: "give me the string under `region`,
+// and tell me plainly if it is computed".
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     match hclbody.attr_value(hclbody.body(), "region")
+//         Ok(_)  => println("this cannot happen — the body is empty")
+//         Err(e) => println(e.message())
+// ```
+pub fn attr_value(body: HclBody, name: Str) -> Result<HclValue, HclFault> []
+    todo("hcl-nv.hclbody.attr_value")
+
+// Every block of a type, in source order.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     println("${list.len(hclbody.blocks_of(hclbody.body(), "resource"))}")   // 0
+// ```
+pub fn blocks_of(body: HclBody, kind: Str) -> [HclBlock] []
+    todo("hcl-nv.hclbody.blocks_of")
+
+// Every block of a type whose labels begin with the ones given.
+//
+// `blocks_labelled(body, "resource", ["aws_instance"])` is every
+// `aws_instance` in a Terraform file, and the whole of what a caller
+// needs to walk one without this package knowing what a resource is.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     let bs = hclbody.blocks_labelled(hclbody.body(), "resource", ["aws_instance"])
+//     println("${list.len(bs)}")   // 0
+// ```
+pub fn blocks_labelled(body: HclBody, kind: Str, labels: [Str]) -> [HclBlock] []
+    todo("hcl-nv.hclbody.blocks_labelled")
+
+// The one block of a type, or `HclNoSuchName` when there is none and
+// `HclWrongShape` when there is more than one.
+//
+// For the block types a file may only have one of — `terraform`,
+// `backend` — where "the first one" would hide a mistake.
+pub fn single_block(body: HclBody, kind: Str) -> Result<HclBlock, HclFault> []
+    todo("hcl-nv.hclbody.single_block")
+
+// Every duplicate attribute name in the body, each named once.
+//
+// HCL's own evaluation refuses a body with two attributes of a name,
+// and a caller that assembled a body itself has not been through the
+// parser that reports it.
+pub fn duplicate_attrs(body: HclBody) -> [Str] []
+    todo("hcl-nv.hclbody.duplicate_attrs")
+
+// Every reference in every attribute of the body and of every block
+// inside it, as the text each is written with, in source order.
+//
+// THE WHOLE-DOCUMENT FORM OF `hclexpr.references`, and what a tool
+// building a dependency graph over a directory of files calls once per
+// file.  The references inside templates are included.
+//
+// ```novo
+// use hclbody
+//
+// fn main() [io]
+//     println("${list.len(hclbody.all_references(hclbody.body()))}")   // 0
+// ```
+pub fn all_references(body: HclBody) -> [Str] []
+    todo("hcl-nv.hclbody.all_references")
+
+// Every block inside the body, at every depth, in source order.
+//
+// The walk a linter runs, without each caller writing the recursion.
+pub fn all_blocks(body: HclBody) -> [HclBlock] []
+    todo("hcl-nv.hclbody.all_blocks")

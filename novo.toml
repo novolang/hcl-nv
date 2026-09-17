@@ -1,0 +1,48 @@
+[package]
+name        = "hcl-nv"
+version     = "0.0.1"
+description = "HCL2 as a document rather than as a program: blocks with labels and attributes read to a typed body, expressions kept in the subset that has a meaning without a scope — literals, tuples, objects, references, indexes, conditionals, and a template held as its source text — and everything that would need evaluating refused by name.  The native syntax and HCL's JSON form both read to the same body and both write back.  Interface only — every body is a todo()."
+license     = "Apache-2.0"
+
+# An INTERFACE release: every `pub fn` body is a `todo()`, so the
+# signatures and the effect rows are published and nothing is
+# implemented.  `novo pkg publish` recognises the shape and requires
+# both the draft stability and the 0.0.x version; the first
+# implementation is the 0.1.0 published over it.
+stability   = "draft"
+
+# `core`: a scan over text the caller already holds and a serialiser
+# that answers text it takes away.  Every public function declares `[]`,
+# and the effect this package could have grown is the one it refuses to
+# have: EVALUATING an expression.  A function call in HCL reaches a
+# function table, `file()` reads a file, and a variable reference
+# reaches a scope somebody assembled — all of which are the caller's,
+# and all of which this package therefore declines rather than declares.
+#
+# NO `tests/embedded_probe.nv`, and the absence is a claim not made
+# rather than a claim skipped.  A body is a tree of owned strings, and
+# the JSON form speaks `std.json`, which refuses the embedded tier
+# outright.
+layer       = "core"
+
+category    = "data"
+
+tags        = ["hcl", "hcl2", "terraform", "configuration", "parser", "sans-io"]
+repository  = "https://github.com/novolang/hcl-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.9.0"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "The configuration syntax Terraform is written in, read as a document"
+
+[dependencies]
+# None, and the absence worth saying out loud is a JSON package.
+#
+# HCL has a second, equivalent syntax that IS JSON, and this package
+# reads and writes it against `std.json`'s own value type rather than a
+# JSON model of its own.  That type is in the standard library and in
+# every consumer's assembly already; a model declared here would
+# collide with the one a caller has.

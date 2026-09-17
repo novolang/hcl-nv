@@ -1,0 +1,177 @@
+// hclerror — every refusal, and the line and column each of them
+// carries.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// TWO KINDS OF REFUSAL, AND THE SECOND IS THE INTERESTING ONE.  A file
+// can be bad HCL — an unclosed brace, a block with no body — and that
+// is a syntax error like any other.  A file can also be PERFECTLY GOOD
+// HCL that this package declines to represent, because it contains a
+// function call, an arithmetic operator, a `for` expression or a splat,
+// and every one of those has no meaning without evaluating it.
+//
+// The second kind is `is_unsupported`, and it is separate for a reason
+// a caller feels: a syntax error means the file is wrong and somebody
+// must fix it, and an unsupported construct means the file is right and
+// this tool is not the one to read it.  A message that confused the two
+// would send somebody looking for a typo that is not there.
+//
+// EVERY FAULT CARRIES A POSITION.  HCL is a language people write by
+// hand, so a fault that did not say where would be a fault nobody could
+// act on.  `line` counts from 1 and `column` counts bytes from 1, which
+// is what an editor's gutter shows.
+
+// Where in the source a fault was found.
+//
+// Bytes, lines and columns from the start of the text the parser was
+// handed, so a caller slices with `offset` and shows `line` and
+// `column`.
+pub struct HclPos
+    // The byte offset from the start of the text, counting from 0.
+    offset: Int
+    // The line, counting from 1.
+    line: Int
+    // The column in bytes, counting from 1.
+    column: Int
+
+// What went wrong.
+pub enum HclFault
+    // A character that cannot start anything here.
+    HclUnexpectedChar(at: HclPos, saw: Str)
+    // The text ended in the middle of something.
+    HclUnexpectedEnd(at: HclPos, expected: Str)
+    // A `{`, `(` or `[` with no partner.
+    HclUnclosed(at: HclPos, opened: Str)
+    // A `}`, `)` or `]` with nothing open.
+    HclUnbalanced(at: HclPos, saw: Str)
+    // A block header whose labels are not quoted strings or bare
+    // identifiers, or a block with no body at all.
+    HclBadBlockHeader(at: HclPos, why: Str)
+    // An attribute with no `=`, or with nothing after it.
+    HclBadAttribute(at: HclPos, name: Str)
+    // A name that is not an HCL identifier: a letter or `_` followed by
+    // letters, digits, `-` and `_`.
+    HclBadIdentifier(at: HclPos, saw: Str)
+    // A number literal the grammar does not accept.
+    HclBadNumber(at: HclPos, saw: Str)
+    // A quoted string with a bad escape, or an unterminated one.
+    HclBadString(at: HclPos, why: Str)
+    // A heredoc whose closing marker never arrives, or whose indented
+    // form has a line less indented than the marker.
+    HclBadHeredoc(at: HclPos, marker: Str)
+    // A duplicate attribute name in one body.  HCL's own evaluation
+    // refuses it, so reading it as the last one wins would be reading a
+    // file no real tool accepts.
+    HclDuplicateAttribute(at: HclPos, name: Str)
+    // A function call.  Good HCL, and outside this package's subset:
+    // the value depends on a function table the caller owns, and
+    // `file()`, `templatefile()` and their neighbours read the disk.
+    HclCallUnsupported(at: HclPos, name: Str)
+    // An arithmetic, comparison or logical operator.  Good HCL, and
+    // outside this package's subset: an operator expression has no
+    // value until something evaluates it.
+    HclOperatorUnsupported(at: HclPos, op: Str)
+    // A `for` expression, in either its tuple or its object form.  Good
+    // HCL, and outside this package's subset.
+    HclForUnsupported(at: HclPos)
+    // A splat — `aws_instance.web[*].id` or `.*` — which expands
+    // against a collection that only evaluation knows the size of.
+    HclSplatUnsupported(at: HclPos)
+    // A `dynamic` block, which generates blocks from a collection and
+    // is therefore evaluation wearing a block's clothes.
+    HclDynamicUnsupported(at: HclPos)
+    // An expression was asked for its value and it has none without a
+    // scope: a reference, an index, a conditional, or a template with
+    // interpolation in it.
+    HclNotLiteral(at: HclPos, kind: Str)
+    // A named block or attribute was asked for and the body has none.
+    HclNoSuchName(name: Str)
+    // A body was asked for one shape and had another — an attribute
+    // where a block was wanted, a tuple where an object was wanted.
+    HclWrongShape(at: HclPos, want: Str, saw: Str)
+    // The JSON form of HCL was given a value it does not define there:
+    // a top-level array, a block whose body is a number.
+    HclBadJsonShape(path: Str, why: Str)
+    // The text is not JSON at all, given to the JSON-form reader.
+    HclNotJson(at: Int)
+
+// The standard `Error` implementation, so a bad file can be reported by
+// anything that reports errors.
+impl Error for HclFault
+    // Answer the one-line report: what was wrong, and at which line and
+    // column.
+    fn message(self) -> Str
+        todo("hcl-nv.hclerror.HclFault.message")
+
+// The position of the fault, or a zero position for the two that are
+// about a name rather than a place.
+//
+// ```novo
+// use hclerror
+//
+// fn main() [io]
+//     println("${hclerror.position_of(HclNoSuchName("region")).line}")   // 0
+// ```
+pub fn position_of(f: HclFault) -> HclPos []
+    todo("hcl-nv.hclerror.position_of")
+
+// A short, stable name for the fault, for a metric label or a test.
+//
+// The variant's own spelling with the `Hcl` prefix removed and the
+// words separated by hyphens: `"unexpected-char"`,
+// `"call-unsupported"`, `"not-literal"`.
+//
+// ```novo
+// use hclerror
+//
+// fn main() [io]
+//     println(hclerror.code_of(HclNoSuchName("region")))   // no-such-name
+// ```
+pub fn code_of(f: HclFault) -> Str []
+    todo("hcl-nv.hclerror.code_of")
+
+// Whether the file is good HCL that this package declines to
+// represent.
+//
+// True for the five `…Unsupported` faults and for `HclNotLiteral`.
+// THE QUESTION A CALLER'S MESSAGE DEPENDS ON: a syntax error means
+// somebody must fix the file, and this means the file is right and this
+// tool is not the one to read it.
+//
+// ```novo
+// use hclerror
+//
+// fn main() [io]
+//     println("${hclerror.is_unsupported(HclForUnsupported(hclerror.origin()))}")
+// ```
+pub fn is_unsupported(f: HclFault) -> Bool []
+    todo("hcl-nv.hclerror.is_unsupported")
+
+// The position at the very start of a text: offset 0, line 1, column 1.
+//
+// What a reader starts from, and what a test builds a position out of.
+//
+// ```novo
+// use hclerror
+//
+// fn main() [io]
+//     println("${hclerror.origin().line}")   // 1
+// ```
+pub fn origin() -> HclPos []
+    todo("hcl-nv.hclerror.origin")
+
+// The source line the fault is on, cut out of the text, with the
+// trailing newline removed.
+//
+// What a caller printing a diagnostic under the offending line needs,
+// and `""` when the position is outside the text.
+//
+// ```novo
+// use hclerror
+//
+// fn main() [io]
+//     println(hclerror.line_text("a = 1\nb = 2\n", hclerror.origin()))   // a = 1
+// ```
+pub fn line_text(source: Str, at: HclPos) -> Str []
+    todo("hcl-nv.hclerror.line_text")

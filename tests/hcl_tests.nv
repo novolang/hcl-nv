@@ -1,0 +1,501 @@
+// hcl_tests.nv — the API suite, written against the signatures.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: hcl-nv.<module>.<fn>`.
+// That is the expected state of an interface release: the compiler has
+// checked every signature, every type and every effect row, and nothing
+// else has been checked because there is nothing else yet.
+//
+// THE CASES COME FROM THE SPECIFICATION AND FROM HCL'S OWN SUITE.  The
+// HCL repository carries `hclsyntax/parser_test.go` and a directory of
+// `.hcl` / `.json` pairs under `specsuite`, which is the conformance
+// suite both the Go implementation and the Rust one are measured
+// against: each case is a source file, the values it should produce and
+// the diagnostics it should raise.  The cases below are reduced from
+// the specification's own examples and from that suite, and the whole
+// of `specsuite` becomes a generated run beside this one when the
+// implementation lands — minus the cases whose expected value comes
+// from evaluating a function call, which this package refuses by
+// design.
+
+use std.test
+use std.list
+use std.str
+use std.json
+use hclerror
+use hclvalue
+use hclexpr
+use hclbody
+use hclparse
+use hcljson
+use hclwrite
+
+// ── The structure: bodies, attributes, blocks ───────────────────────
+
+@test
+fn test_an_attribute_is_a_name_an_equals_and_an_expression()
+    match hclparse.parse("region = \"eu-north-1\"\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            test.assert_eq(hclbody.item_count(b), 1)
+            test.assert_eq(list.len(hclbody.attributes(b)), 1)
+            test.assert_eq(list.len(hclbody.blocks(b)), 0)
+            match hclbody.attr(b, "region")
+                Err(e2) => test.fail(e2.message())
+                Ok(a)   =>
+                    test.assert_eq(a.name, "region")
+                    test.assert_eq(a.at.line, 1)
+            match hclbody.attr_value(b, "region")
+                Err(e2) => test.fail(e2.message())
+                Ok(v)   =>
+                    match hclvalue.as_str(v)
+                        Ok(s)   => test.assert_eq(s, "eu-north-1")
+                        Err(e3) => test.fail(e3.message())
+
+@test
+fn test_a_block_is_a_type_some_labels_and_a_body()
+    // HCL assigns no meaning to a block type or a label.  That the
+    // first label of a `resource` is a resource type is Terraform's
+    // convention, not the language's.
+    let src = "resource \"aws_instance\" \"web\" {\n  ami = \"ami-1\"\n}\n"
+    match hclparse.parse(src)
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            let bs = hclbody.blocks_of(b, "resource")
+            test.assert_eq(list.len(bs), 1)
+            let blk = list.get(bs, 0)
+            test.assert_eq(blk.kind, "resource")
+            test.assert_eq(list.len(blk.labels), 2)
+            test.assert_eq(list.get(blk.labels, 0), "aws_instance")
+            test.assert(list.get(blk.quoted, 0))
+            test.assert_eq(hclbody.item_count(blk.body), 1)
+            test.assert_eq(list.len(hclbody.blocks_labelled(b, "resource", ["aws_instance"])), 1)
+            test.assert_eq(list.len(hclbody.blocks_labelled(b, "resource", ["aws_db"])), 0)
+            test.assert_eq(list.len(hclbody.all_blocks(b)), 1)
+
+@test
+fn test_attributes_and_blocks_are_one_list_in_source_order()
+    // A writer that emitted all the attributes and then all the blocks
+    // would rewrite every file it touched.
+    match hclparse.parse("a = 1\nb {\n}\nc = 2\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            test.assert_eq(hclbody.item_count(b), 3)
+            match list.get(b.items, 1)
+                HclAttr(_)      => test.fail("the second item is the block")
+                HclBlockItem(x) => test.assert_eq(x.kind, "b")
+
+@test
+fn test_a_single_block_is_named_for_the_types_a_file_may_have_one_of()
+    match hclparse.parse("terraform {\n}\nterraform {\n}\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            match hclbody.single_block(b, "terraform")
+                Ok(_)   => test.fail("there are two")
+                Err(e2) => test.assert_eq(hclerror.code_of(e2), "wrong-shape")
+    match hclparse.parse("a = 1\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            match hclbody.single_block(b, "terraform")
+                Ok(_)   => test.fail("there is none")
+                Err(e2) => test.assert_eq(hclerror.code_of(e2), "no-such-name")
+
+@test
+fn test_a_duplicate_attribute_is_refused_at_the_parse()
+    // HCL's own evaluation refuses a body with two attributes of one
+    // name, so reading it as last-one-wins would be reading a file no
+    // real tool accepts.
+    match hclparse.parse("a = 1\na = 2\n")
+        Ok(_)  => test.fail("a duplicate attribute is a refusal")
+        Err(e) =>
+            test.assert_eq(hclerror.code_of(e), "duplicate-attribute")
+            test.assert(hclerror.is_unsupported(e) == false)
+    // A body a caller assembled itself has not been through that check.
+    let hand = hclbody.body_of([
+        HclAttr(hclbody.attribute("a", hclexpr.literal(hclvalue.number("1")))),
+        HclAttr(hclbody.attribute("a", hclexpr.literal(hclvalue.number("2"))))])
+    test.assert_eq(list.len(hclbody.duplicate_attrs(hand)), 1)
+
+@test
+fn test_a_body_and_its_pieces_can_be_built_by_hand()
+    let a = hclbody.attr_with_comments(
+                hclbody.attribute("region", hclexpr.literal(hclvalue.string("eu"))),
+                ["where this runs"])
+    test.assert_eq(list.len(a.comments), 1)
+    let blk = hclbody.with_comments(
+                  hclbody.with_body(hclbody.block("resource", ["aws_instance", "web"]),
+                                    hclbody.body_of([HclAttr(a)])),
+                  ["the web server"])
+    test.assert_eq(hclbody.item_count(blk.body), 1)
+    test.assert_eq(list.len(blk.comments), 1)
+    let b = hclbody.append(hclbody.body(), HclBlockItem(blk))
+    test.assert_eq(hclbody.item_count(b), 1)
+    match hclbody.lookup_attr(b, "region")
+        Some(_) => test.fail("the attribute is inside the block")
+        None    => test.assert(true)
+
+// ── The expression subset, and the line around it ───────────────────
+
+@test
+fn test_the_six_expression_kinds_this_package_holds()
+    test.assert_eq(hclexpr.kind_name(HclLiteral(HclNull)), "literal")
+    test.assert_eq(hclexpr.kind_name(HclTupleExpr([])), "tuple")
+    test.assert_eq(hclexpr.kind_name(HclObjectExpr([])), "object")
+    test.assert_eq(hclexpr.kind_name(HclRef("var", [])), "ref")
+    test.assert_eq(hclexpr.kind_name(
+        HclIndexExpr(HclRef("local", []), HclLiteral(HclNull))),
+        "index")
+    test.assert_eq(hclexpr.kind_name(
+        HclConditional(HclRef("var", []), HclLiteral(HclNull), HclLiteral(HclNull))),
+        "conditional")
+    test.assert_eq(hclexpr.kind_name(HclTemplate("a", false)), "template")
+
+@test
+fn test_a_function_call_is_refused_by_name_and_is_not_a_syntax_error()
+    // The distinction a caller's message depends on: a syntax error
+    // means the file is wrong, this means the file is right and this
+    // tool is not the one to read it.
+    match hclparse.parse("a = max(1, 2)\n")
+        Ok(_)  => test.fail("a call is outside the subset")
+        Err(e) =>
+            test.assert_eq(hclerror.code_of(e), "call-unsupported")
+            test.assert(hclerror.is_unsupported(e))
+            test.assert(hclerror.position_of(e).line == 1)
+    match hclparse.parse("a = 1 + 2\n")
+        Ok(_)  => test.fail("an operator is outside the subset")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "operator-unsupported")
+    match hclparse.parse("a = [for x in b : x]\n")
+        Ok(_)  => test.fail("a for expression is outside the subset")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "for-unsupported")
+    match hclparse.parse("a = b[*].c\n")
+        Ok(_)  => test.fail("a splat is outside the subset")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "splat-unsupported")
+    match hclparse.parse("dynamic \"x\" {\n}\n")
+        Ok(_)  => test.fail("a dynamic block is evaluation in a block's clothes")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "dynamic-unsupported")
+
+@test
+fn test_a_syntax_error_is_a_different_kind_of_refusal()
+    match hclparse.parse("a = {\n")
+        Ok(_)  => test.fail("that brace is never closed")
+        Err(e) =>
+            test.assert(hclerror.is_unsupported(e) == false)
+            test.assert(str.len(e.message()) > 0)
+    test.assert(hclparse.is_valid("a = 1\n"))
+    test.assert(hclparse.is_valid("a = {\n") == false)
+
+@test
+fn test_every_unsupported_construct_in_a_file_is_reported_at_once()
+    // A tool handed a directory needs to know which files it can work
+    // with before it starts, and a parse that stops at the first
+    // refusal answers one file at a time.
+    match hclparse.unsupported("a = max(1)\nb = 1 + 2\n")
+        Err(e) => test.fail(e.message())
+        Ok(fs) => test.assert_eq(list.len(fs), 2)
+    // A file that does not parse has no reliable answer to give.
+    match hclparse.unsupported("a = {\n")
+        Ok(_)  => test.fail("that file does not parse")
+        Err(e) => test.assert(hclerror.is_unsupported(e) == false)
+
+@test
+fn test_a_partial_parse_keeps_what_it_understands()
+    match hclparse.parse_partial("a = 1\nb = max(1, 2)\n")
+        Err(e) => test.fail(e.message())
+        Ok(p)  =>
+            test.assert_eq(hclbody.item_count(p.body), 1)
+            test.assert_eq(list.len(p.skipped), 1)
+
+@test
+fn test_only_a_literal_expression_has_a_value()
+    // The one function that crosses from syntax to value, and a
+    // `Result` because a caller told `None` would still have to find
+    // out why.
+    test.assert(hclexpr.is_literal(HclLiteral(HclBool(true))))
+    test.assert(hclexpr.is_literal(HclRef("var", [])) == false)
+    // The case a shallow check gets wrong: a tuple holding a reference.
+    test.assert(hclexpr.is_literal(
+        HclTupleExpr([HclLiteral(HclNull), HclRef("var", [])])) == false)
+    match hclexpr.value_of(HclLiteral(HclBool(true)))
+        Err(e) => test.fail(e.message())
+        Ok(v)  => test.assert_eq(hclvalue.type_name(v), "bool")
+    match hclexpr.value_of(HclRef("var", []))
+        Ok(_)  => test.fail("a reference has no value without a scope")
+        Err(e) =>
+            test.assert_eq(hclerror.code_of(e), "not-literal")
+            test.assert(hclerror.is_unsupported(e))
+
+@test
+fn test_a_reference_is_a_root_and_a_traversal()
+    match hclparse.parse_expr("var.region")
+        Err(e) => test.fail(e.message())
+        Ok(e)  =>
+            test.assert_eq(hclexpr.ref_root(e), "var")
+            test.assert_eq(hclexpr.ref_source(e), "var.region")
+    let r = hclexpr.reference("local", ["tags"])
+    test.assert_eq(hclexpr.ref_source(r), "local.tags")
+    test.assert_eq(hclexpr.ref_root(HclLiteral(HclNull)), "")
+    // An index whose key is a literal is a step of the traversal.
+    match hclparse.parse_expr("local.tags[\"env\"]")
+        Err(e) => test.fail(e.message())
+        Ok(e)  => test.assert_eq(hclexpr.kind_name(e), "ref")
+
+@test
+fn test_the_references_of_an_expression_are_what_a_dependency_graph_needs()
+    test.assert_eq(list.len(hclexpr.references(HclLiteral(HclNull))), 0)
+    let e = HclTupleExpr([hclexpr.reference("var", ["a"]),
+                          hclexpr.reference("var", ["b"])])
+    test.assert_eq(list.len(hclexpr.references(e)), 2)
+    // A template holds its references as text, so they would otherwise
+    // be invisible — and a template is where most of them are.
+    let refs = hclexpr.template_references("hello \${var.name} and \${var.other}")
+    test.assert_eq(list.len(refs), 2)
+    test.assert(hclexpr.has_interpolation("plain text") == false)
+    test.assert(hclexpr.has_interpolation("hi \${var.x}"))
+
+@test
+fn test_a_quoted_string_with_no_interpolation_is_a_literal()
+    match hclparse.parse_expr("\"plain\"")
+        Err(e) => test.fail(e.message())
+        Ok(e)  => test.assert_eq(hclexpr.kind_name(e), "literal")
+    match hclparse.parse_expr("\"hi \${var.x}\"")
+        Err(e) => test.fail(e.message())
+        Ok(e)  =>
+            test.assert_eq(hclexpr.kind_name(e), "template")
+            test.assert_eq(hclexpr.to_source(e), "\"hi \${var.x}\"")
+
+@test
+fn test_an_object_constructor_holds_expressions_and_a_value_holds_values()
+    // A tuple every element of which is a literal has a value; one
+    // holding a reference does not, and one type would have hidden it.
+    let oe = hclexpr.expr_entry(hclexpr.literal(hclvalue.string("a")),
+                                hclexpr.reference("var", ["b"]))
+    test.assert_eq(hclexpr.kind_name(oe.value), "ref")
+    match hclexpr.value_of(HclObjectExpr([oe]))
+        Ok(_)  => test.fail("that object holds a reference")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "not-literal")
+
+// ── Values, and the number that keeps its digits ────────────────────
+
+@test
+fn test_a_number_is_its_source_text()
+    // `0.1` has no exact binary form and a nineteen-digit account
+    // identifier does not fit a double's mantissa, and configuration
+    // files are full of both.
+    let n = hclvalue.number("1.50")
+    test.assert_eq(hclvalue.type_name(n), "number")
+    test.assert_eq(hclvalue.number_text(n), "1.50")
+    test.assert_eq(hclvalue.to_source(n), "1.50")
+    test.assert_eq(hclvalue.number_text(hclvalue.string("x")), "")
+    match hclvalue.as_float(n)
+        Err(e) => test.fail(e.message())
+        Ok(f)  => test.assert_eq(f, 1.5)
+    // A port written `8080.5` is a mistake somebody should be told
+    // about, not something to round.
+    match hclvalue.as_int(hclvalue.number("8080.5"))
+        Ok(_)  => test.fail("that is not an integer")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "bad-number")
+    match hclvalue.as_int(hclvalue.number("8080"))
+        Err(e) => test.fail(e.message())
+        Ok(i)  => test.assert_eq(i, 8080)
+
+@test
+fn test_the_five_value_kinds_and_their_accessors()
+    test.assert_eq(hclvalue.type_name(HclNull), "null")
+    test.assert_eq(hclvalue.type_name(HclTuple([])), "tuple")
+    match hclvalue.as_bool(HclBool(true))
+        Err(e) => test.fail(e.message())
+        Ok(b)  => test.assert(b)
+    match hclvalue.as_str(hclvalue.string("x"))
+        Err(e) => test.fail(e.message())
+        Ok(s)  => test.assert_eq(s, "x")
+    match hclvalue.as_tuple(HclTuple([HclNull]))
+        Err(e) => test.fail(e.message())
+        Ok(xs) => test.assert_eq(list.len(xs), 1)
+    match hclvalue.as_bool(HclNull)
+        Ok(_)  => test.fail("null is not a bool")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "wrong-shape")
+
+@test
+fn test_an_object_value_keeps_its_order_and_its_duplicates()
+    let o = hclvalue.object([hclvalue.entry("b", hclvalue.number("2")),
+                             hclvalue.entry("a", hclvalue.number("1")),
+                             hclvalue.entry("b", hclvalue.number("3"))])
+    match hclvalue.as_object(o)
+        Err(e) => test.fail(e.message())
+        Ok(es) =>
+            test.assert_eq(list.len(es), 3)
+            test.assert_eq(list.get(es, 0).key, "b")
+    test.assert_eq(hclvalue.count_of(o, "b"), 2)
+    match hclvalue.get(o, "b")
+        Err(e) => test.fail(e.message())
+        Ok(v)  => test.assert_eq(hclvalue.number_text(v), "2")
+    match hclvalue.lookup(o, "zz")
+        Some(_) => test.fail("there is no such key")
+        None    => test.assert(true)
+    match hclvalue.get(o, "zz")
+        Ok(_)  => test.fail("there is no such key")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "no-such-name")
+
+@test
+fn test_a_value_converts_to_and_from_json()
+    let j = hclvalue.to_json(hclvalue.number("1"))
+    test.assert_eq(json.stringify(j), "1")
+    match json.parse("{\"a\":1}")
+        None    => test.fail("that is JSON")
+        Some(x) => test.assert_eq(hclvalue.type_name(hclvalue.from_json(x)), "object")
+
+// ── The JSON syntax ─────────────────────────────────────────────────
+
+@test
+fn test_the_json_form_needs_a_schema_to_tell_a_block_from_an_attribute()
+    // `{"a": {}}` could be an attribute holding an empty object or a
+    // block of type `a`, and the specification says the decision
+    // belongs to whoever knows the schema.
+    test.assert_eq(list.len(hcljson.flat_schema().block_types), 0)
+    test.assert_eq(list.len(hcljson.schema(["resource", "variable"]).block_types), 2)
+    test.assert_eq(list.len(hcljson.terraform_schema().block_types), 12)
+    match hcljson.read("{\"region\": \"eu-north-1\"}", hcljson.flat_schema())
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            test.assert_eq(list.len(hclbody.attributes(b)), 1)
+            test.assert_eq(list.len(hclbody.blocks(b)), 0)
+
+@test
+fn test_the_nesting_under_a_block_type_is_its_labels()
+    let src = "{\"resource\":{\"aws_instance\":{\"web\":{\"ami\":\"ami-1\"}}}}"
+    match hcljson.read(src, hcljson.schema(["resource"]))
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            let bs = hclbody.blocks_of(b, "resource")
+            test.assert_eq(list.len(bs), 1)
+            test.assert_eq(list.len(list.get(bs, 0).labels), 2)
+    match json.parse(src)
+        None    => test.fail("that is JSON")
+        Some(j) =>
+            match hcljson.label_depth(j, "resource")
+                None    => test.fail("the type is there")
+                Some(n) => test.assert_eq(n, 2)
+            match hcljson.label_depth(j, "variable")
+                Some(_) => test.fail("that type is not in the document")
+                None    => test.assert(true)
+            match hcljson.to_body(j, hcljson.schema(["resource"]))
+                Err(e) => test.fail(e.message())
+                Ok(b)  => test.assert_eq(hclbody.item_count(b), 1)
+
+@test
+fn test_an_array_of_objects_under_a_block_type_is_a_repetition()
+    match hcljson.read("{\"variable\":[{},{}]}", hcljson.schema(["variable"]))
+        Err(e) => test.fail(e.message())
+        Ok(b)  => test.assert_eq(list.len(hclbody.blocks_of(b, "variable")), 2)
+    // A top-level array is not a body at all.
+    match hcljson.read("[]", hcljson.flat_schema())
+        Ok(_)  => test.fail("a body is an object")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "bad-json-shape")
+    match hcljson.read("not json", hcljson.flat_schema())
+        Ok(_)  => test.fail("that is not JSON")
+        Err(e) => test.assert_eq(hclerror.code_of(e), "not-json")
+
+@test
+fn test_a_string_in_the_json_form_is_a_template()
+    // The specification's rule, and the reason `"${var.x}"` works in a
+    // .tf.json file.
+    match hcljson.read("{\"a\": \"\${var.x}\"}", hcljson.flat_schema())
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            match hclbody.attr(b, "a")
+                Err(e2) => test.fail(e2.message())
+                Ok(at)  => test.assert_eq(hclexpr.kind_name(at.value), "template")
+
+@test
+fn test_a_body_writes_back_into_the_json_form()
+    match hcljson.write(hclbody.body())
+        Err(e) => test.fail(e.message())
+        Ok(t)  => test.assert_eq(str.trim(t), "{}")
+    match hcljson.from_body(hclbody.body())
+        Err(e) => test.fail(e.message())
+        Ok(j)  => test.assert_eq(json.type_of(j), "object")
+    test.assert(hcljson.is_json_syntax("{\"a\": 1}"))
+    test.assert(hcljson.is_json_syntax("a = 1") == false)
+
+// ── The native writer ───────────────────────────────────────────────
+
+@test
+fn test_the_writer_produces_one_canonical_layout()
+    test.assert_eq(hclwrite.indent_width(), 2)
+    test.assert_eq(hclwrite.write(hclbody.body()), "")
+    match hclwrite.format("a=1\n")
+        Err(e) => test.fail(e.message())
+        Ok(t)  => test.assert_eq(t, "a = 1\n")
+    test.assert(hclwrite.is_canonical("a = 1\n"))
+    test.assert(hclwrite.is_canonical("a=1\n") == false)
+    // A file that is not HCL is not canonical HCL either.
+    test.assert(hclwrite.is_canonical("a = {\n") == false)
+
+@test
+fn test_a_formatter_never_silently_drops_what_it_cannot_hold()
+    // The worst thing a formatter can do is delete something from
+    // somebody's file.
+    match hclwrite.format("a = max(1, 2)\n")
+        Ok(_)  => test.fail("a formatter must not drop a call")
+        Err(e) => test.assert(hclerror.is_unsupported(e))
+
+@test
+fn test_the_pieces_render_on_their_own()
+    let a = hclbody.attribute("a", hclexpr.literal(HclBool(true)))
+    test.assert_eq(hclwrite.write_attr(a), "a = true\n")
+    test.assert(str.contains(hclwrite.write_block(hclbody.block("terraform", [])),
+                             "terraform"))
+    test.assert(str.contains(hclwrite.write_indented(hclbody.body_of([HclAttr(a)]), 1),
+                             "  a = true"))
+
+@test
+fn test_a_label_is_quoted_when_it_has_to_be()
+    test.assert_eq(hclwrite.label_source("aws_instance", false), "aws_instance")
+    test.assert_eq(hclwrite.label_source("aws_instance", true), "\"aws_instance\"")
+    test.assert_eq(hclwrite.label_source("has space", false), "\"has space\"")
+    test.assert(hclparse.is_identifier("aws-instance"))
+    test.assert(hclparse.is_identifier("2fast") == false)
+
+@test
+fn test_quoting_escapes_the_interpolation_marker_too()
+    // The one everybody forgets: a literal `${` has to become `$${` or
+    // the string comes back as an interpolation.
+    test.assert_eq(hclwrite.quote("a\"b"), "\"a\\\"b\"")
+    test.assert_eq(hclwrite.quote("\${x}"), "\"\$\${x}\"")
+
+// ── Heredocs, comments and positions ────────────────────────────────
+
+@test
+fn test_the_indented_heredoc_strips_by_the_least_indented_line()
+    // HCL's own rule, and the piece everybody implements slightly
+    // differently.
+    test.assert_eq(hclparse.strip_heredoc_indent("    a\n      b\n"), "a\n  b\n")
+
+@test
+fn test_comments_travel_with_the_item_below_them()
+    // A configuration file's comments are the part a reviewer reads.
+    match hclparse.parse("# where this runs\nregion = \"eu\"\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  =>
+            match hclbody.attr(b, "region")
+                Err(e2) => test.fail(e2.message())
+                Ok(a)   =>
+                    test.assert_eq(list.len(a.comments), 1)
+                    test.assert_eq(list.get(a.comments, 0), "where this runs")
+
+@test
+fn test_a_position_names_a_line_and_the_text_on_it()
+    let o = hclerror.origin()
+    test.assert_eq(o.offset, 0)
+    test.assert_eq(o.line, 1)
+    test.assert_eq(o.column, 1)
+    test.assert_eq(hclerror.line_text("a = 1\nb = 2\n", o), "a = 1")
+    test.assert_eq(hclerror.position_of(HclNoSuchName("region")).line, 0)
+
+@test
+fn test_the_whole_document_answers_its_references()
+    // What a tool building a dependency graph over a directory calls
+    // once per file.
+    match hclparse.parse("a = var.x\nb {\n  c = var.y\n}\n")
+        Err(e) => test.fail(e.message())
+        Ok(b)  => test.assert_eq(list.len(hclbody.all_references(b)), 2)

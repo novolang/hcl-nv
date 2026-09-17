@@ -1,0 +1,218 @@
+// hclvalue — the values a literal expression denotes.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// A NUMBER IS ITS SOURCE TEXT.  HCL's specification says a number is an
+// arbitrary-precision decimal, and configuration files are full of both
+// kinds of number a binary double gets wrong: `0.1`, which has no exact
+// binary form, and an account identifier of nineteen digits, which does
+// not fit a double's mantissa.  So `HclNumber` carries the digits
+// exactly as the file wrote them, and `as_int` and `as_float` are the
+// two conversions a caller asks for explicitly, each of which can fail.
+//
+// The by-product is that a file read and written back has the same
+// numbers in it, character for character — `1.50` does not become `1.5`
+// and `1e3` does not become `1000`.  A configuration file under review
+// is a file whose diff should show what somebody changed.
+//
+// AN OBJECT KEEPS ITS ORDER AND ITS DUPLICATES.  An HCL object
+// constructor is written in an order somebody chose, and a writer that
+// sorted it would produce a diff nobody asked for.  Duplicates are
+// possible in the syntax and refused by HCL's own evaluation, so a
+// reader has to be able to see both to say so.
+
+// A value a literal expression denotes.
+//
+// Five kinds, which are HCL's own: null, bool, number, string, and the
+// two collections.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     println(hclvalue.type_name(hclvalue.number("1.50")))   // number
+// ```
+pub enum HclValue
+    // `null`.
+    HclNull
+    // `true` or `false`.
+    HclBool(v: Bool)
+    // A number, as the digits the file wrote.  `"1.50"`, `"1e3"` and
+    // `"0.1"` are three distinct values here and one after conversion.
+    HclNumber(text: Str)
+    // A string, with its escapes already resolved.  A string that
+    // contained an interpolation is NOT one of these — it is an
+    // `HclTemplate` expression, and never becomes a value without a
+    // scope.
+    HclString(v: Str)
+    // A tuple: an ordered list of values, HCL's `[1, 2]`.
+    HclTuple(items: [HclValue])
+    // An object: ordered key-value pairs, HCL's `{ a = 1 }`.
+    HclObject(entries: [HclEntry])
+
+// One member of an object value.
+//
+// A struct rather than a pair, because a list of two-element tuples is
+// a different value.
+pub struct HclEntry
+    // The key.  An object constructor's key may be written bare or
+    // quoted, and both arrive here as the text.
+    key: Str
+    // The value.
+    value: HclValue
+
+// The kind's name, as the HCL specification writes it: `"null"`,
+// `"bool"`, `"number"`, `"string"`, `"tuple"`, `"object"`.
+pub fn type_name(v: HclValue) -> Str []
+    todo("hcl-nv.hclvalue.type_name")
+
+// A number value from the digits a file wrote.
+//
+// Nothing is normalised and nothing is checked here; `as_int` and
+// `as_float` are where a caller finds out whether the text is a number
+// it can use.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     println(hclvalue.number_text(hclvalue.number("1.50")))   // 1.50
+// ```
+pub fn number(text: Str) -> HclValue []
+    todo("hcl-nv.hclvalue.number")
+
+// The digits a number value carries, or `""` for a value of another
+// kind.
+pub fn number_text(v: HclValue) -> Str []
+    todo("hcl-nv.hclvalue.number_text")
+
+// A string value.
+pub fn string(v: Str) -> HclValue []
+    todo("hcl-nv.hclvalue.string")
+
+// An object value from its entries, in the order given.
+pub fn object(entries: [HclEntry]) -> HclValue []
+    todo("hcl-nv.hclvalue.object")
+
+// One object entry.
+pub fn entry(key: Str, value: HclValue) -> HclEntry []
+    todo("hcl-nv.hclvalue.entry")
+
+// The boolean a value holds, or `HclWrongShape`.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     match hclvalue.as_bool(HclBool(true))
+//         Ok(b)  => println("${b}")   // true
+//         Err(e) => println(e.message())
+// ```
+pub fn as_bool(v: HclValue) -> Result<Bool, HclFault> []
+    todo("hcl-nv.hclvalue.as_bool")
+
+// The string a value holds, or `HclWrongShape`.
+pub fn as_str(v: HclValue) -> Result<Str, HclFault> []
+    todo("hcl-nv.hclvalue.as_str")
+
+// A number value as an integer, or `HclBadNumber`.
+//
+// Refused for a number with a fraction or an exponent, rather than
+// rounded: a port written `8080.5` is a mistake somebody should be told
+// about, and a caller that wants the rounding does it where it can see
+// it.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     match hclvalue.as_int(hclvalue.number("8080"))
+//         Ok(n)  => println("${n}")   // 8080
+//         Err(e) => println(e.message())
+// ```
+pub fn as_int(v: HclValue) -> Result<Int, HclFault> []
+    todo("hcl-nv.hclvalue.as_int")
+
+// A number value as a double, or `HclBadNumber`.
+//
+// This is where precision is lost, and it is lost at a call the caller
+// wrote rather than at a parse it did not see.
+pub fn as_float(v: HclValue) -> Result<Float, HclFault> []
+    todo("hcl-nv.hclvalue.as_float")
+
+// The tuple a value holds, or `HclWrongShape`.
+pub fn as_tuple(v: HclValue) -> Result<[HclValue], HclFault> []
+    todo("hcl-nv.hclvalue.as_tuple")
+
+// The object entries a value holds, or `HclWrongShape`.
+pub fn as_object(v: HclValue) -> Result<[HclEntry], HclFault> []
+    todo("hcl-nv.hclvalue.as_object")
+
+// The value under a key in an object value, or `HclNoSuchName`.
+//
+// The FIRST entry with that key, because that is the one a reader meets
+// and because a file with two is one HCL's own evaluation refuses.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     match hclvalue.get(hclvalue.object([]), "region")
+//         Ok(_)  => println("this cannot happen — the object is empty")
+//         Err(e) => println(e.message())
+// ```
+pub fn get(v: HclValue, key: Str) -> Result<HclValue, HclFault> []
+    todo("hcl-nv.hclvalue.get")
+
+// The same lookup as an option, for a caller with a default in hand.
+pub fn lookup(v: HclValue, key: Str) -> ?HclValue []
+    todo("hcl-nv.hclvalue.lookup")
+
+// How many entries of an object carry this key.
+//
+// The duplicate detector.  HCL's own evaluation refuses a duplicate, so
+// a file that has one is a file somebody has to be told about.
+pub fn count_of(v: HclValue, key: Str) -> Int []
+    todo("hcl-nv.hclvalue.count_of")
+
+// The value as HCL's native source text, on one line.
+//
+// `null`, `true`, the number's own digits, a quoted and escaped string,
+// `[1, 2]`, `{ a = 1 }`.  What the writer emits for a literal, and what
+// a caller building a message about a value shows.
+//
+// ```novo
+// use hclvalue
+//
+// fn main() [io]
+//     println(hclvalue.to_source(hclvalue.number("1.50")))   // 1.50
+// ```
+pub fn to_source(v: HclValue) -> Str []
+    todo("hcl-nv.hclvalue.to_source")
+
+// The value as a JSON value.
+//
+// A number becomes a JSON number, which is where its exact text may be
+// lost — JSON's own number is a double once anything reads it — and
+// that loss is named here rather than discovered later.
+pub fn to_json(v: HclValue) -> JsonValueH []
+    todo("hcl-nv.hclvalue.to_json")
+
+// A value from a JSON value.
+//
+// A JSON number becomes an `HclNumber` carrying the text JSON wrote, so
+// the round trip through the JSON form of HCL does not widen a number
+// the file had exactly.
+//
+// ```novo
+// use std.json
+// use hclvalue
+//
+// fn main() [io]
+//     match json.parse("{\"a\":1}")
+//         None    => println("not JSON")
+//         Some(j) => println(hclvalue.type_name(hclvalue.from_json(j)))   // object
+// ```
+pub fn from_json(j: JsonValueH) -> HclValue []
+    todo("hcl-nv.hclvalue.from_json")

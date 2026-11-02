@@ -1,8 +1,5 @@
 // hclbody — the document: a body of attributes and blocks.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // WHAT HCL'S STRUCTURE IS, AND WHY IT IS SO SMALL.  An HCL file is a
 // BODY.  A body holds ATTRIBUTES, each a name, an `=` and an
 // expression, and BLOCKS, each a type, zero or more labels, and a body
@@ -27,6 +24,155 @@
 // dropped them would be a round trip nobody would run twice.  Blank
 // lines and column alignment are NOT preserved, and that is stated
 // rather than discovered: the writer produces one canonical layout.
+
+use hclerror
+use hclexpr
+use hclvalue
+
+// ── Private helpers ─────────────────────────────────────────────────
+
+// The position an item built by hand carries: the start of the text.
+fn here() -> HclPos
+    hclerror.origin()
+
+// A `true` for every label, which is what `block` writes: a label a
+// caller hands to `block` was written quoted.
+fn all_quoted(labels: [Str]) -> [Bool]
+    var out: [Bool] = []
+    for i in 0..list.len(labels)
+        list.push(out, true)
+    out
+
+// Whether a block's labels begin with the labels asked for.
+fn labels_match(have: [Str], want: [Str]) -> Bool
+    if list.len(have) < list.len(want)
+        return false
+    var i = 0
+    var ok = true
+    while i < list.len(want)
+        if list.get(have, i) != list.get(want, i)
+            ok = false
+            break
+        i = i + 1
+    ok
+
+// The attribute of an item, when the item is an attribute of that name.
+fn attr_if_named(a: HclAttribute, name: Str) -> ?HclAttribute
+    if a.name == name
+        return Some(a)
+    None
+
+fn attr_named(item: HclItem, name: Str) -> ?HclAttribute
+    match item
+        HclAttr(a)      => attr_if_named(a, name)
+        HclBlockItem(_) => None
+
+fn push_attr(a: HclAttribute, var out: [HclAttribute]) -> Int
+    list.push(out, a)
+    list.len(out)
+
+fn take_attr(item: HclItem, var out: [HclAttribute]) -> Int
+    match item
+        HclAttr(a)      => push_attr(a, var out)
+        HclBlockItem(_) => 0
+
+fn push_block(b: HclBlock, var out: [HclBlock]) -> Int
+    list.push(out, b)
+    list.len(out)
+
+fn take_block(item: HclItem, var out: [HclBlock]) -> Int
+    match item
+        HclBlockItem(b) => push_block(b, var out)
+        HclAttr(_)      => 0
+
+// A block appended when its type is the one asked for, and not else.
+fn push_of_kind(b: HclBlock, kind: Str, var out: [HclBlock]) -> Int
+    if b.kind != kind
+        return 0
+    push_block(b, var out)
+
+fn take_of_kind(item: HclItem, kind: Str, var out: [HclBlock]) -> Int
+    match item
+        HclBlockItem(b) => push_of_kind(b, kind, var out)
+        HclAttr(_)      => 0
+
+fn push_if_labelled(b: HclBlock, kind: Str, labels: [Str], var out: [HclBlock]) -> Int
+    if b.kind != kind
+        return 0
+    if not labels_match(b.labels, labels)
+        return 0
+    push_block(b, var out)
+
+fn take_labelled(item: HclItem, kind: Str, labels: [Str], var out: [HclBlock]) -> Int
+    match item
+        HclBlockItem(b) => push_if_labelled(b, kind, labels, var out)
+        HclAttr(_)      => 0
+
+fn attr_is_named(a: HclAttribute, name: Str) -> Int
+    if a.name == name
+        return 1
+    0
+
+fn count_named(item: HclItem, name: Str) -> Int
+    match item
+        HclAttr(a)      => attr_is_named(a, name)
+        HclBlockItem(_) => 0
+
+// How many attributes of the body carry a name.
+fn count_attrs_named(body: HclBody, name: Str) -> Int
+    var n = 0
+    for item in body.items
+        n = n + count_named(item, name)
+    n
+
+fn push_name(name: Str, var out: [Str]) -> Int
+    list.push(out, name)
+    list.len(out)
+
+// A name noted once, on its first appearance in a body that has two.
+fn note_duplicate(body: HclBody, name: Str, var out: [Str]) -> Int
+    if list.contains(out, name)
+        return 0
+    if count_attrs_named(body, name) < 2
+        return 0
+    push_name(name, var out)
+
+fn note_item(item: HclItem, body: HclBody, var out: [Str]) -> Int
+    match item
+        HclAttr(a)      => note_duplicate(body, a.name, var out)
+        HclBlockItem(_) => 0
+
+// Every reference of one expression, by the text each is written with.
+fn add_expr_refs(e: HclExpr, var out: [Str]) -> Int
+    for r in hclexpr.references(e)
+        list.push(out, hclexpr.ref_source(r))
+    list.len(out)
+
+fn item_refs(item: HclItem, var out: [Str]) -> Int
+    match item
+        HclAttr(a)      => add_expr_refs(a.value, var out)
+        HclBlockItem(b) => collect_refs(b.body, var out)
+
+fn collect_refs(body: HclBody, var out: [Str]) -> Int
+    var n = 0
+    for item in body.items
+        n = n + item_refs(item, var out)
+    n
+
+fn add_tree(b: HclBlock, var out: [HclBlock]) -> Int
+    list.push(out, b)
+    collect_blocks(b.body, var out)
+
+fn item_blocks(item: HclItem, var out: [HclBlock]) -> Int
+    match item
+        HclBlockItem(b) => add_tree(b, var out)
+        HclAttr(_)      => 0
+
+fn collect_blocks(body: HclBody, var out: [HclBlock]) -> Int
+    var n = 0
+    for item in body.items
+        n = n + item_blocks(item, var out)
+    n
 
 // One thing in a body: an attribute or a block.
 pub enum HclItem
@@ -80,11 +226,11 @@ pub struct HclBlock
 //     println("${hclbody.item_count(hclbody.body())}")   // 0
 // ```
 pub fn body() -> HclBody []
-    todo("hcl-nv.hclbody.body")
+    HclBody { items: [] }
 
 // A body from items, in the order given.
 pub fn body_of(items: [HclItem]) -> HclBody []
-    todo("hcl-nv.hclbody.body_of")
+    HclBody { items: items[:] }
 
 // An attribute with no comments above it, at the start of the text.
 //
@@ -97,7 +243,7 @@ pub fn body_of(items: [HclItem]) -> HclBody []
 //     println(a.name)   // region
 // ```
 pub fn attribute(name: Str, value: HclExpr) -> HclAttribute []
-    todo("hcl-nv.hclbody.attribute")
+    HclAttribute { name: name, value: value, comments: [], at: here() }
 
 // A block with quoted labels, no comments and an empty body.
 //
@@ -109,35 +255,58 @@ pub fn attribute(name: Str, value: HclExpr) -> HclAttribute []
 //     println("${list.len(b.labels)}")   // 2
 // ```
 pub fn block(kind: Str, labels: [Str]) -> HclBlock []
-    todo("hcl-nv.hclbody.block")
+    HclBlock { kind: kind,
+        labels: labels[:],
+        quoted: all_quoted(labels),
+        body: body(),
+        comments: [],
+        at: here() }
 
 // `b` with a different body.
 pub fn with_body(b: HclBlock, body: HclBody) -> HclBlock []
-    todo("hcl-nv.hclbody.with_body")
+    HclBlock { kind: b.kind,
+        labels: b.labels,
+        quoted: b.quoted,
+        body: body,
+        comments: b.comments,
+        at: b.at }
 
 // `b` with comment lines above it.
 pub fn with_comments(b: HclBlock, comments: [Str]) -> HclBlock []
-    todo("hcl-nv.hclbody.with_comments")
+    HclBlock { kind: b.kind,
+        labels: b.labels,
+        quoted: b.quoted,
+        body: b.body,
+        comments: comments,
+        at: b.at }
 
 // `a` with comment lines above it.
 pub fn attr_with_comments(a: HclAttribute, comments: [Str]) -> HclAttribute []
-    todo("hcl-nv.hclbody.attr_with_comments")
+    HclAttribute { name: a.name, value: a.value, comments: comments, at: a.at }
 
 // `body` with one more item at the end.
 pub fn append(body: HclBody, item: HclItem) -> HclBody []
-    todo("hcl-nv.hclbody.append")
+    var items = list.clone(body.items)
+    list.push(items, item)
+    HclBody { items: items }
 
 // How many items the body has.
 pub fn item_count(body: HclBody) -> Int []
-    todo("hcl-nv.hclbody.item_count")
+    list.len(body.items)
 
 // Every attribute of the body, in source order.
 pub fn attributes(body: HclBody) -> [HclAttribute] []
-    todo("hcl-nv.hclbody.attributes")
+    var out: [HclAttribute] = []
+    for item in body.items
+        take_attr(item, var out)
+    out
 
 // Every block of the body, in source order.
 pub fn blocks(body: HclBody) -> [HclBlock] []
-    todo("hcl-nv.hclbody.blocks")
+    var out: [HclBlock] = []
+    for item in body.items
+        take_block(item, var out)
+    out
 
 // The attribute of a name, or `HclNoSuchName`.
 //
@@ -154,11 +323,17 @@ pub fn blocks(body: HclBody) -> [HclBlock] []
 //         Err(e) => println(e.message())
 // ```
 pub fn attr(body: HclBody, name: Str) -> Result<HclAttribute, HclFault> []
-    todo("hcl-nv.hclbody.attr")
+    match lookup_attr(body, name)
+        Some(a) => Ok(a)
+        None    => Err(HclNoSuchName(name))
 
 // The same lookup as an option.
 pub fn lookup_attr(body: HclBody, name: Str) -> ?HclAttribute []
-    todo("hcl-nv.hclbody.lookup_attr")
+    for item in body.items
+        let found = attr_named(item, name)
+        if found != None
+            return found
+    None
 
 // The value of an attribute, when it is literal.
 //
@@ -176,7 +351,8 @@ pub fn lookup_attr(body: HclBody, name: Str) -> ?HclAttribute []
 //         Err(e) => println(e.message())
 // ```
 pub fn attr_value(body: HclBody, name: Str) -> Result<HclValue, HclFault> []
-    todo("hcl-nv.hclbody.attr_value")
+    let a = attr(body, name)!
+    hclexpr.value_of(a.value)
 
 // Every block of a type, in source order.
 //
@@ -187,7 +363,10 @@ pub fn attr_value(body: HclBody, name: Str) -> Result<HclValue, HclFault> []
 //     println("${list.len(hclbody.blocks_of(hclbody.body(), "resource"))}")   // 0
 // ```
 pub fn blocks_of(body: HclBody, kind: Str) -> [HclBlock] []
-    todo("hcl-nv.hclbody.blocks_of")
+    var out: [HclBlock] = []
+    for item in body.items
+        take_of_kind(item, kind, var out)
+    out
 
 // Every block of a type whose labels begin with the ones given.
 //
@@ -203,7 +382,10 @@ pub fn blocks_of(body: HclBody, kind: Str) -> [HclBlock] []
 //     println("${list.len(bs)}")   // 0
 // ```
 pub fn blocks_labelled(body: HclBody, kind: Str, labels: [Str]) -> [HclBlock] []
-    todo("hcl-nv.hclbody.blocks_labelled")
+    var out: [HclBlock] = []
+    for item in body.items
+        take_labelled(item, kind, labels, var out)
+    out
 
 // The one block of a type, or `HclNoSuchName` when there is none and
 // `HclWrongShape` when there is more than one.
@@ -211,7 +393,12 @@ pub fn blocks_labelled(body: HclBody, kind: Str, labels: [Str]) -> [HclBlock] []
 // For the block types a file may only have one of — `terraform`,
 // `backend` — where "the first one" would hide a mistake.
 pub fn single_block(body: HclBody, kind: Str) -> Result<HclBlock, HclFault> []
-    todo("hcl-nv.hclbody.single_block")
+    let found = blocks_of(body, kind)
+    if list.len(found) == 0
+        return Err(HclNoSuchName(kind))
+    if list.len(found) > 1
+        return Err(HclWrongShape(here(), "the one block of type " + kind, "${list.len(found)} blocks of that type"))
+    Ok(list.get(found, 0))
 
 // Every duplicate attribute name in the body, each named once.
 //
@@ -219,7 +406,10 @@ pub fn single_block(body: HclBody, kind: Str) -> Result<HclBlock, HclFault> []
 // and a caller that assembled a body itself has not been through the
 // parser that reports it.
 pub fn duplicate_attrs(body: HclBody) -> [Str] []
-    todo("hcl-nv.hclbody.duplicate_attrs")
+    var out: [Str] = []
+    for item in body.items
+        note_item(item, body, var out)
+    out
 
 // Every reference in every attribute of the body and of every block
 // inside it, as the text each is written with, in source order.
@@ -235,10 +425,14 @@ pub fn duplicate_attrs(body: HclBody) -> [Str] []
 //     println("${list.len(hclbody.all_references(hclbody.body()))}")   // 0
 // ```
 pub fn all_references(body: HclBody) -> [Str] []
-    todo("hcl-nv.hclbody.all_references")
+    var out: [Str] = []
+    collect_refs(body, var out)
+    out
 
 // Every block inside the body, at every depth, in source order.
 //
 // The walk a linter runs, without each caller writing the recursion.
 pub fn all_blocks(body: HclBody) -> [HclBlock] []
-    todo("hcl-nv.hclbody.all_blocks")
+    var out: [HclBlock] = []
+    collect_blocks(body, var out)
+    out

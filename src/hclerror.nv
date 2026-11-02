@@ -1,9 +1,6 @@
 // hclerror — every refusal, and the line and column each of them
 // carries.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // TWO KINDS OF REFUSAL, AND THE SECOND IS THE INTERESTING ONE.  A file
 // can be bad HCL — an unclosed brace, a block with no body — and that
 // is a syntax error like any other.  A file can also be PERFECTLY GOOD
@@ -21,6 +18,52 @@
 // hand, so a fault that did not say where would be a fault nobody could
 // act on.  `line` counts from 1 and `column` counts bytes from 1, which
 // is what an editor's gutter shows.
+
+use std.str
+
+// ── Private helpers ─────────────────────────────────────────────────
+
+// A line with a trailing carriage return removed, so a file written on
+// Windows cuts out the text an editor shows.
+fn without_carriage_return(line: Str) -> Str
+    if str.ends_with(line, "\r")
+        return str.slice(line, 0, str.len(line) - 1)
+    line
+
+// The position a fault answers when it has no place in the text: a
+// name that was asked for and is absent, or a JSON document of a shape
+// the mapping does not define.
+fn no_position() -> HclPos
+    HclPos { offset: 0, line: 0, column: 0 }
+
+// What went wrong, as a sentence with no line and no column in it.
+//
+// `message` appends the position; a fault that has none reads as this
+// string alone.
+fn reason_text(f: HclFault) -> Str
+    match f
+        HclUnexpectedChar(_, saw)      => "`${saw}` cannot start anything here"
+        HclUnexpectedEnd(_, expected)  => "the text ends where ${expected} was expected"
+        HclUnclosed(_, opened)         => "`${opened}` is opened and never closed"
+        HclUnbalanced(_, saw)          => "`${saw}` closes nothing"
+        HclTooDeep(_, limit)           => "the nesting is deeper than the limit of ${limit}"
+        HclBadBlockHeader(_, why)      => "a block header ${why}"
+        HclBadAttribute(_, name)       => "the attribute `${name}` has no expression"
+        HclBadIdentifier(_, saw)       => "`${saw}` is not an identifier"
+        HclBadNumber(_, saw)           => "`${saw}` is not a number"
+        HclBadString(_, why)           => "a string ${why}"
+        HclBadHeredoc(_, marker)       => "the heredoc `${marker}` is never closed"
+        HclDuplicateAttribute(_, name) => "`${name}` is defined twice in one body"
+        HclCallUnsupported(_, name)    => "the function call `${name}` is outside this package's subset"
+        HclOperatorUnsupported(_, op)  => "the operator `${op}` is outside this package's subset"
+        HclForUnsupported(_)           => "a `for` expression is outside this package's subset"
+        HclSplatUnsupported(_)         => "a splat is outside this package's subset"
+        HclDynamicUnsupported(_)       => "a `dynamic` block is outside this package's subset"
+        HclNotLiteral(_, kind)         => "a ${kind} expression has no value without a scope"
+        HclNoSuchName(name)            => "there is no `${name}` here"
+        HclWrongShape(_, want, saw)    => "expected ${want} and found ${saw}"
+        HclBadJsonShape(path, why)     => "`${path}` is not a shape the JSON syntax defines: ${why}"
+        HclNotJson(_)                  => "the text is not JSON"
 
 // Where in the source a fault was found.
 //
@@ -45,6 +88,9 @@ pub enum HclFault
     HclUnclosed(at: HclPos, opened: Str)
     // A `}`, `)` or `]` with nothing open.
     HclUnbalanced(at: HclPos, saw: Str)
+    // Expressions or blocks nested deeper than the parser reads: 128
+    // levels, `limit` in the fault.
+    HclTooDeep(at: HclPos, limit: Int)
     // A block header whose labels are not quoted strings or bare
     // identifiers, or a block with no body at all.
     HclBadBlockHeader(at: HclPos, why: Str)
@@ -102,7 +148,10 @@ impl Error for HclFault
     // Answer the one-line report: what was wrong, and at which line and
     // column.
     fn message(self) -> Str
-        todo("hcl-nv.hclerror.HclFault.message")
+        let at = position_of(self)
+        if at.line < 1
+            return reason_text(self)
+        "${reason_text(self)}, at line ${at.line}, column ${at.column}"
 
 // The position of the fault, or a zero position for the two that are
 // about a name rather than a place.
@@ -114,7 +163,29 @@ impl Error for HclFault
 //     println("${hclerror.position_of(HclNoSuchName("region")).line}")   // 0
 // ```
 pub fn position_of(f: HclFault) -> HclPos []
-    todo("hcl-nv.hclerror.position_of")
+    match f
+        HclUnexpectedChar(at, _)      => at
+        HclUnexpectedEnd(at, _)       => at
+        HclUnclosed(at, _)            => at
+        HclUnbalanced(at, _)          => at
+        HclTooDeep(at, _)             => at
+        HclBadBlockHeader(at, _)      => at
+        HclBadAttribute(at, _)        => at
+        HclBadIdentifier(at, _)       => at
+        HclBadNumber(at, _)           => at
+        HclBadString(at, _)           => at
+        HclBadHeredoc(at, _)          => at
+        HclDuplicateAttribute(at, _)  => at
+        HclCallUnsupported(at, _)     => at
+        HclOperatorUnsupported(at, _) => at
+        HclForUnsupported(at)         => at
+        HclSplatUnsupported(at)       => at
+        HclDynamicUnsupported(at)     => at
+        HclNotLiteral(at, _)          => at
+        HclWrongShape(at, _, _)       => at
+        HclNoSuchName(_)              => no_position()
+        HclBadJsonShape(_, _)         => no_position()
+        HclNotJson(at)                => HclPos { offset: at, line: 0, column: 0 }
 
 // A short, stable name for the fault, for a metric label or a test.
 //
@@ -129,7 +200,29 @@ pub fn position_of(f: HclFault) -> HclPos []
 //     println(hclerror.code_of(HclNoSuchName("region")))   // no-such-name
 // ```
 pub fn code_of(f: HclFault) -> Str []
-    todo("hcl-nv.hclerror.code_of")
+    match f
+        HclUnexpectedChar(_, _)      => "unexpected-char"
+        HclUnexpectedEnd(_, _)       => "unexpected-end"
+        HclUnclosed(_, _)            => "unclosed"
+        HclUnbalanced(_, _)          => "unbalanced"
+        HclTooDeep(_, _)             => "too-deep"
+        HclBadBlockHeader(_, _)      => "bad-block-header"
+        HclBadAttribute(_, _)        => "bad-attribute"
+        HclBadIdentifier(_, _)       => "bad-identifier"
+        HclBadNumber(_, _)           => "bad-number"
+        HclBadString(_, _)           => "bad-string"
+        HclBadHeredoc(_, _)          => "bad-heredoc"
+        HclDuplicateAttribute(_, _)  => "duplicate-attribute"
+        HclCallUnsupported(_, _)     => "call-unsupported"
+        HclOperatorUnsupported(_, _) => "operator-unsupported"
+        HclForUnsupported(_)         => "for-unsupported"
+        HclSplatUnsupported(_)       => "splat-unsupported"
+        HclDynamicUnsupported(_)     => "dynamic-unsupported"
+        HclNotLiteral(_, _)          => "not-literal"
+        HclNoSuchName(_)             => "no-such-name"
+        HclWrongShape(_, _, _)       => "wrong-shape"
+        HclBadJsonShape(_, _)        => "bad-json-shape"
+        HclNotJson(_)                => "not-json"
 
 // Whether the file is good HCL that this package declines to
 // represent.
@@ -146,7 +239,14 @@ pub fn code_of(f: HclFault) -> Str []
 //     println("${hclerror.is_unsupported(HclForUnsupported(hclerror.origin()))}")
 // ```
 pub fn is_unsupported(f: HclFault) -> Bool []
-    todo("hcl-nv.hclerror.is_unsupported")
+    match f
+        HclCallUnsupported(_, _)     => true
+        HclOperatorUnsupported(_, _) => true
+        HclForUnsupported(_)         => true
+        HclSplatUnsupported(_)       => true
+        HclDynamicUnsupported(_)     => true
+        HclNotLiteral(_, _)          => true
+        _                            => false
 
 // The position at the very start of a text: offset 0, line 1, column 1.
 //
@@ -159,7 +259,7 @@ pub fn is_unsupported(f: HclFault) -> Bool []
 //     println("${hclerror.origin().line}")   // 1
 // ```
 pub fn origin() -> HclPos []
-    todo("hcl-nv.hclerror.origin")
+    HclPos { offset: 0, line: 1, column: 1 }
 
 // The source line the fault is on, cut out of the text, with the
 // trailing newline removed.
@@ -174,4 +274,9 @@ pub fn origin() -> HclPos []
 //     println(hclerror.line_text("a = 1\nb = 2\n", hclerror.origin()))   // a = 1
 // ```
 pub fn line_text(source: Str, at: HclPos) -> Str []
-    todo("hcl-nv.hclerror.line_text")
+    if at.line < 1
+        return ""
+    let lines = str.split_lines(source)
+    if at.line > list.len(lines)
+        return ""
+    without_carriage_return(list.get(lines, at.line - 1))

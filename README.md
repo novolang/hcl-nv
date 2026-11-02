@@ -7,12 +7,6 @@ and the [HCL JSON syntax specification](https://github.com/hashicorp/hcl/blob/ma
 This package reads an HCL2 file into a typed document, and writes one
 back, in novo-lang.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared
-with its full signature, but every body is a `todo()` that panics when
-called. The package is published so its design can be reviewed and
-depended on before it is implemented. Version 0.1.0 will be the first
-working release.
-
 ## What HCL is
 
 An HCL file is a **body**. A body holds two kinds of thing.
@@ -123,10 +117,9 @@ fn main() [io]
                         Ok(s)  => println("ami is ${s}")
 ```
 
-Build and test with `novo pkg build` and `novo test`. Today `novo test`
-fails on purpose: every test reaches a
-`not implemented: hcl-nv.<module>.<fn>` panic. The tests are the
-specification the implementation will have to satisfy.
+Build and test with `novo pkg build` and `novo test`. The tests in
+`tests/hcl_tests.nv` are the specification the implementation is held
+to, and they run green.
 
 ## What the package contains
 
@@ -270,10 +263,8 @@ HashiCorp repository: a directory of source files each paired with the
 values it should produce and the diagnostics it should raise, which
 both the Go implementation and the Rust one are measured against. The
 cases in this package's suite are reduced from the specification's
-examples and from that suite, and the whole of `specsuite` becomes a
-generated run beside the hand suite when the implementation lands —
-minus the cases whose expected value comes from evaluating a function
-call, which this package refuses by design.
+examples and from that suite, minus the cases whose expected value comes
+from evaluating a function call, which this package refuses by design.
 
 ```bash
 novo test tests/hcl_tests.nv    # the structure, the subset, both syntaxes, the writer
@@ -288,32 +279,6 @@ nesting under a block type in the JSON syntax is its label count, that
 a string in the JSON syntax is a template, that a formatter refuses
 rather than drops what it cannot hold, and that `${` is escaped as
 `$${`.
-
-The tests compile today and fail at run, each on the
-`not implemented: hcl-nv.<module>.<fn>` panic that is its body. That is
-the expected state of an interface release. They turn green one at a
-time as bodies land.
-
-## Implementation status
-
-| Item | Implemented |
-| --- | --- |
-| `hclvalue.HclValue`, `hclexpr.HclExpr`, `hclbody.HclBody` and the other types | the types are declared |
-| `hclerror.position_of`, `.code_of`, `.is_unsupported`, `.origin`, `.line_text`, `HclFault.message` | no |
-| `hclvalue.type_name`, `.number`, `.number_text`, `.string`, `.object`, `.entry` | no |
-| `hclvalue.as_bool`, `.as_str`, `.as_int`, `.as_float`, `.as_tuple`, `.as_object` | no |
-| `hclvalue.get`, `.lookup`, `.count_of`, `.to_source`, `.to_json`, `.from_json` | no |
-| `hclexpr.kind_name`, `.is_literal`, `.value_of`, `.literal`, `.expr_entry`, `.to_source` | no |
-| `hclexpr.reference`, `.ref_source`, `.ref_root`, `.references`, `.template_references`, `.has_interpolation` | no |
-| `hclbody.body`, `.body_of`, `.attribute`, `.block`, `.with_body`, `.with_comments`, `.attr_with_comments`, `.append`, `.item_count` | no |
-| `hclbody.attributes`, `.blocks`, `.attr`, `.lookup_attr`, `.attr_value` | no |
-| `hclbody.blocks_of`, `.blocks_labelled`, `.single_block`, `.duplicate_attrs`, `.all_references`, `.all_blocks` | no |
-| `hclparse.parse`, `.parse_expr`, `.is_valid`, `.unsupported`, `.parse_partial` | no |
-| `hclparse.strip_heredoc_indent`, `.is_identifier` | no |
-| `hcljson.flat_schema`, `.schema`, `.terraform_schema`, `.read`, `.to_body` | no |
-| `hcljson.from_body`, `.write`, `.label_depth`, `.is_json_syntax` | no |
-| `hclwrite.write`, `.write_indented`, `.write_block`, `.write_attr` | no |
-| `hclwrite.is_canonical`, `.format`, `.label_source`, `.quote`, `.indent_width` | no |
 
 ## Licence
 

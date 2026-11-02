@@ -1,15 +1,10 @@
 [package]
 name        = "hcl-nv"
-version     = "0.0.1"
-description = "HCL2 as a document rather than as a program: blocks with labels and attributes read to a typed body, expressions kept in the subset that has a meaning without a scope — literals, tuples, objects, references, indexes, conditionals, and a template held as its source text — and everything that would need evaluating refused by name.  The native syntax and HCL's JSON form both read to the same body and both write back.  Interface only — every body is a todo()."
+version     = "0.1.0"
+description = "HCL2 as a document rather than as a program: blocks with labels and attributes read to a typed body, expressions kept in the subset that has a meaning without a scope — literals, tuples, objects, references, indexes, conditionals, and a template held as its source text — and everything that would need evaluating refused by name.  The native syntax and HCL's JSON form both read to the same body and both write back."
 license     = "Apache-2.0"
 
-# An INTERFACE release: every `pub fn` body is a `todo()`, so the
-# signatures and the effect rows are published and nothing is
-# implemented.  `novo pkg publish` recognises the shape and requires
-# both the draft stability and the 0.0.x version; the first
-# implementation is the 0.1.0 published over it.
-stability   = "draft"
+stability   = "experimental"
 
 # `core`: a scan over text the caller already holds and a serialiser
 # that answers text it takes away.  Every public function declares `[]`,
@@ -30,7 +25,7 @@ category    = "data"
 tags        = ["hcl", "hcl2", "terraform", "configuration", "parser", "sans-io"]
 repository  = "https://github.com/novolang/hcl-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.9.0"
+novo        = ">= 0.20.2"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.

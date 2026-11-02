@@ -1,8 +1,5 @@
 // hclexpr — the expression subset, and the line drawn around it.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE SUBSET IS THE PACKAGE'S ONE REAL DECISION.  HCL's expression
 // language has literals, collections, references, indexes,
 // conditionals, templates, operators, function calls, `for`
@@ -32,6 +29,363 @@
 // text; a caller that wants its value has a scope and an evaluator, and
 // neither is here.  A quoted string with NO interpolation is a plain
 // `HclLiteral`, because there is nothing left to resolve.
+
+use std.str
+use hclerror
+use hclvalue
+
+// ── Private helpers ─────────────────────────────────────────────────
+
+// The position a fault raised without source text in hand answers.
+fn no_at() -> HclPos
+    HclPos { offset: 0, line: 0, column: 0 }
+
+fn is_name_start(b: Int) -> Bool
+    if b == '_'
+        return true
+    if b >= 'a' and b <= 'z'
+        return true
+    b >= 'A' and b <= 'Z'
+
+fn is_name_byte(b: Int) -> Bool
+    if is_name_start(b)
+        return true
+    if b >= '0' and b <= '9'
+        return true
+    b == '-'
+
+// A reference as it is written: the root, then the traversal, with no
+// separator of its own because every step carries one.
+fn ref_text(root: Str, steps: [HclStep]) -> Str
+    var parts: [Str] = [root]
+    for step in steps
+        list.push(parts, step_text(step))
+    str.join(parts, "")
+
+fn step_text(step: HclStep) -> Str
+    match step
+        HclGetAttr(name)  => step_attr_text(name)
+        HclIndexStep(key) => step_index_text(key)
+
+fn step_attr_text(name: Str) -> Str
+    "." + name
+
+fn step_index_text(key: HclValue) -> Str
+    "[" + hclvalue.to_source(key) + "]"
+
+fn index_source(target: HclExpr, key: HclExpr) -> Str
+    to_source(target) + "[" + to_source(key) + "]"
+
+fn conditional_source(cond: HclExpr, yes: HclExpr, no: HclExpr) -> Str
+    to_source(cond) + " ? " + to_source(yes) + " : " + to_source(no)
+
+fn tuple_expr_source(items: [HclExpr]) -> Str
+    var parts: [Str] = []
+    for item in items
+        list.push(parts, to_source(item))
+    "[" + str.join(parts, ", ") + "]"
+
+fn object_expr_source(entries: [HclExprEntry]) -> Str
+    if list.len(entries) == 0
+        return "{}"
+    var parts: [Str] = []
+    for entry in entries
+        list.push(parts, to_source(entry.key) + " = " + to_source(entry.value))
+    "{ " + str.join(parts, ", ") + " }"
+
+// A template back inside its own delimiters, so the text parsed again
+// answers an equal expression.
+fn template_source(raw: Str, is_heredoc: Bool) -> Str
+    if is_heredoc
+        return "<<EOT\n" + raw + "EOT"
+    "\"" + raw + "\""
+
+// Whether every element of a tuple constructor is itself literal.
+fn all_literal(items: [HclExpr]) -> Bool
+    for item in items
+        if not is_literal(item)
+            return false
+    true
+
+fn all_entries_literal(entries: [HclExprEntry]) -> Bool
+    for entry in entries
+        if not is_literal(entry.key)
+            return false
+        if not is_literal(entry.value)
+            return false
+    true
+
+fn tuple_value(items: [HclExpr]) -> Result<HclValue, HclFault>
+    var out: [HclValue] = []
+    for item in items
+        let v = value_of(item)!
+        list.push(out, v)
+    Ok(HclTuple(out))
+
+fn object_value(entries: [HclExprEntry]) -> Result<HclValue, HclFault>
+    var out: [HclEntry] = []
+    for entry in entries
+        let key_value = value_of(entry.key)!
+        let key_text = hclvalue.as_str(key_value)!
+        let v = value_of(entry.value)!
+        list.push(out, HclEntry { key: key_text, value: v })
+    Ok(HclObject(out))
+
+// The number of references collected, so every arm of the walk answers
+// one kind of thing.
+fn collect_references(e: HclExpr, var out: [HclExpr]) -> Int
+    match e
+        HclLiteral(_)              => 0
+        HclRef(_, _)               => take_ref(e, var out)
+        HclTupleExpr(items)        => walk_each(items, var out)
+        HclObjectExpr(entries)     => walk_entries(entries, var out)
+        HclIndexExpr(target, key)  => walk_two(target, key, var out)
+        HclConditional(c, yes, no) => walk_three(c, yes, no, var out)
+        HclTemplate(raw, _)        => walk_template(raw, var out)
+
+fn take_ref(e: HclExpr, var out: [HclExpr]) -> Int
+    list.push(out, e)
+    list.len(out)
+
+fn walk_each(items: [HclExpr], var out: [HclExpr]) -> Int
+    var n = 0
+    for item in items
+        n = n + collect_references(item, var out)
+    n
+
+fn walk_entries(entries: [HclExprEntry], var out: [HclExpr]) -> Int
+    var n = 0
+    for entry in entries
+        n = n + collect_references(entry.key, var out)
+        n = n + collect_references(entry.value, var out)
+    n
+
+fn walk_two(a: HclExpr, b: HclExpr, var out: [HclExpr]) -> Int
+    var n = collect_references(a, var out)
+    n = n + collect_references(b, var out)
+    n
+
+fn walk_three(a: HclExpr, b: HclExpr, c: HclExpr, var out: [HclExpr]) -> Int
+    var n = collect_references(a, var out)
+    n = n + collect_references(b, var out)
+    n = n + collect_references(c, var out)
+    n
+
+// A template holds its references as text, so they are read out of the
+// text and stand in the answer as the references they name.
+fn walk_template(raw: Str, var out: [HclExpr]) -> Int
+    for text in template_references(raw)
+        if let Some(e) = ref_expr_from_text(text)
+            list.push(out, e)
+    list.len(out)
+
+// ── The template text scanner ───────────────────────────────────────
+
+// Whether a byte can begin a reference's root name.
+fn ref_root_start(b: Int) -> Bool
+    is_name_start(b)
+
+// Append every reference written inside the interpolations and
+// directives of a template's text.
+fn collect_template_refs(raw: Str, var out: [Str])
+    var i = 0
+    while i < str.len(raw)
+        let b = str.byte_at_or(raw, i, 0)
+        let nxt = str.byte_at_or(raw, i + 1, 0)
+        var step = 1
+        if (b == '$' or b == '%') and nxt == b
+            step = 2
+        else if (b == '$' or b == '%') and nxt == '{'
+            let close = matching_brace(raw, i + 1)
+            collect_refs(str.slice(raw, i + 2, close), var out)
+            step = close - i + 1
+        i = i + step
+
+// The offset of the `}` matching the `{` at `open`, or the end of the
+// text when it never arrives.  Braces inside a quoted string do not
+// count.
+fn matching_brace(raw: Str, open: Int) -> Int
+    var depth = 0
+    var i = open
+    while i < str.len(raw)
+        let b = str.byte_at_or(raw, i, 0)
+        match b
+            34  =>
+                i = after_quoted(raw, i)
+            123 =>
+                depth = depth + 1
+                i = i + 1
+            125 =>
+                depth = depth - 1
+                if depth == 0
+                    return i
+                i = i + 1
+            _   =>
+                i = i + 1
+    str.len(raw)
+
+// The offset just past a quoted string that starts at `open`.
+fn after_quoted(raw: Str, open: Int) -> Int
+    var i = open + 1
+    while i < str.len(raw)
+        let b = str.byte_at_or(raw, i, 0)
+        match b
+            92 =>
+                i = i + 2
+            34 =>
+                return i + 1
+            _  =>
+                i = i + 1
+    str.len(raw)
+
+// Every reference written in one interpolation's body.
+fn collect_refs(body: Str, var out: [Str])
+    var i = 0
+    while i < str.len(body)
+        if ref_root_start(str.byte_at_or(body, i, 0))
+            let (text, next) = ref_text_at(body, i)
+            if str.len(text) > 0
+                list.push(out, text)
+            i = next
+        else
+            i = i + 1
+
+// The reference written at `start`, and the offset after it.
+fn ref_text_at(text: Str, start: Int) -> (Str, Int)
+    var j = start
+    while j < str.len(text) and is_name_byte(str.byte_at_or(text, j, 0))
+        j = j + 1
+    var end = j
+    loop
+        let b = str.byte_at_or(text, j, 0)
+        match b
+            46 if is_name_start(str.byte_at_or(text, j + 1, 0)) =>
+                j = j + 1
+                while j < str.len(text) and is_name_byte(str.byte_at_or(text, j, 0))
+                    j = j + 1
+                end = j
+            91                                                  =>
+                let (has_key, next) = index_end(text, j)
+                if not has_key
+                    break
+                end = next
+                j = next
+            _                                                   =>
+                break
+    (str.slice(text, start, end), end)
+
+// The offset just past the `]` closing the `[` at `open`, when the key
+// between them is a literal.
+fn index_end(text: Str, open: Int) -> (Bool, Int)
+    var i = open + 1
+    while i < str.len(text) and str.byte_at_or(text, i, 0) != ']'
+        i = i + 1
+    if i >= str.len(text)
+        return (false, open)
+    (true, i + 1)
+
+// A reference expression from its source text, or none when the text is
+// not a reference this package holds.
+//
+// ONE EXIT, so that no heap value is live at an early `return`: a
+// refusal that leaves `root` and `steps` behind while the accepted text
+// moves them into the answer leaks one object per refusal on the
+// compiled leg, and this scanner refuses most of what it sees.  Filed as
+// novo/a-heap-local-moved-out-on-the-fall-through-is-not-dropped-on-an-early-return
+fn ref_expr_from_text(text: Str) -> ?HclExpr
+    var ok = true
+    var j = 0
+    while j < str.len(text) and is_name_byte(str.byte_at_or(text, j, 0))
+        j = j + 1
+    if str.is_empty(text) or not ref_root_start(str.byte_at_or(text, 0, 0))
+        // cov: skip — every text comes from `ref_text_at`, which starts at
+        // a name byte of the interpolation's body, so neither half of
+        // that test can hold.  Turned into `ok = true` the suites stay
+        // green, which is this excuse's evidence rather than its hole.
+        ok = false
+    let root = str.slice(text, 0, j)
+    var steps: [HclStep] = []
+    while ok and j < str.len(text)
+        let b = str.byte_at_or(text, j, 0)
+        match b
+            46 =>
+                let start = j + 1
+                var k = start
+                while k < str.len(text) and is_name_byte(str.byte_at_or(text, k, 0))
+                    k = k + 1
+                if k == start
+                    // cov: skip — `ref_text_at` enters a `.` only when a name
+                    // start follows it, so the run after one is never empty.
+                    // Turned into `ok = true` the suites stay green, which is
+                    // this excuse's evidence rather than its hole.
+                    ok = false
+                else
+                    list.push(steps, HclGetAttr(str.slice(text, start, k)))
+                    j = k
+            91 =>
+                let (has_key, next) = index_end(text, j)
+                if not has_key
+                    // cov: skip — `ref_text_at` stops at a `[` with no `]`
+                    // inside the body rather than taking it, so a text this
+                    // walks never holds one.  Turned into `ok = true` the
+                    // suites stay green, which is this excuse's evidence
+                    // rather than its hole.
+                    ok = false
+                else
+                    let key = str.slice(text, j + 1, next - 1)
+                    match index_value(key)
+                        Some(v) =>
+                            list.push(steps, HclIndexStep(v))
+                            j = next
+                        None    =>
+                            ok = false
+            _  =>
+                // cov: skip — a `ref_text_at` text is name runs, dots with a
+                // name after them and `[...]` groups and nothing else, so the
+                // walk above lands on one of those or on the end.  Turned
+                // into `ok = true` the suites stay green, which is this
+                // excuse's evidence rather than its hole.
+                ok = false
+    var answer: ?HclExpr = None
+    if ok
+        answer = Some(HclRef(root, steps))
+    answer
+
+// The value a literal index key names, or none for a key this package
+// does not read.
+fn index_value(key: Str) -> ?HclValue
+    let trimmed = str.trim(key)
+    if str.len(trimmed) >= 2 and str.starts_with(trimmed, "\"") and str.ends_with(trimmed, "\"")
+        return Some(hclvalue.string(unescape_quoted(str.slice(trimmed, 1, str.len(trimmed) - 1))))
+    if str.is_empty(trimmed)
+        return None
+    let first = str.byte_at_or(trimmed, 0, 0)
+    if first >= '0' and first <= '9' or first == '-'
+        return Some(hclvalue.number(trimmed))
+    if trimmed == "true" or trimmed == "false"
+        return Some(HclBool(trimmed == "true"))
+    if trimmed == "null"
+        return Some(HclNull)
+    None
+
+// The text a quoted key holds, with the two escapes that change it.
+fn unescape_quoted(text: Str) -> Str
+    var parts: [Str] = []
+    var i = 0
+    while i < str.len(text)
+        let b = str.byte_at_or(text, i, 0)
+        let nxt = str.byte_at_or(text, i + 1, 0)
+        match b
+            92 if nxt == '"'  =>
+                list.push(parts, "\"")
+                i = i + 2
+            92 if nxt == '\\' =>
+                list.push(parts, "\\")
+                i = i + 2
+            _                 =>
+                list.push(parts, str.slice(text, i, i + 1))
+                i = i + 1
+    str.join(parts, "")
 
 // One step of a traversal: what follows a reference's root.
 pub enum HclStep
@@ -100,7 +454,14 @@ pub struct HclExprEntry
 //     println(hclexpr.kind_name(HclRef("var", [])))   // ref
 // ```
 pub fn kind_name(e: HclExpr) -> Str []
-    todo("hcl-nv.hclexpr.kind_name")
+    match e
+        HclLiteral(_)           => "literal"
+        HclTupleExpr(_)         => "tuple"
+        HclObjectExpr(_)        => "object"
+        HclRef(_, _)            => "ref"
+        HclIndexExpr(_, _)      => "index"
+        HclConditional(_, _, _) => "conditional"
+        HclTemplate(_, _)       => "template"
 
 // Whether the expression has a value with no scope at all.
 //
@@ -117,7 +478,11 @@ pub fn kind_name(e: HclExpr) -> Str []
 //     println("${hclexpr.is_literal(HclRef("var", []))}")     // false
 // ```
 pub fn is_literal(e: HclExpr) -> Bool []
-    todo("hcl-nv.hclexpr.is_literal")
+    match e
+        HclLiteral(_)          => true
+        HclTupleExpr(items)    => all_literal(items)
+        HclObjectExpr(entries) => all_entries_literal(entries)
+        _                      => false
 
 // The value of a literal expression, or `HclNotLiteral` naming the kind
 // that stopped it.
@@ -136,15 +501,19 @@ pub fn is_literal(e: HclExpr) -> Bool []
 //         Err(e) => println(e.message())
 // ```
 pub fn value_of(e: HclExpr) -> Result<HclValue, HclFault> []
-    todo("hcl-nv.hclexpr.value_of")
+    match e
+        HclLiteral(v)          => Ok(v)
+        HclTupleExpr(items)    => tuple_value(items)
+        HclObjectExpr(entries) => object_value(entries)
+        _                      => Err(HclNotLiteral(no_at(), kind_name(e)))
 
 // An expression that is a literal of this value.
 pub fn literal(v: HclValue) -> HclExpr []
-    todo("hcl-nv.hclexpr.literal")
+    HclLiteral(v)
 
 // One object-constructor entry.
 pub fn expr_entry(key: HclExpr, value: HclExpr) -> HclExprEntry []
-    todo("hcl-nv.hclexpr.expr_entry")
+    HclExprEntry { key: key, value: value }
 
 // A reference from a root and a dotted path of attribute names.
 //
@@ -158,14 +527,19 @@ pub fn expr_entry(key: HclExpr, value: HclExpr) -> HclExprEntry []
 //     println(hclexpr.ref_source(hclexpr.reference("var", ["region"])))
 // ```
 pub fn reference(root: Str, path: [Str]) -> HclExpr []
-    todo("hcl-nv.hclexpr.reference")
+    var steps: [HclStep] = []
+    for name in path
+        list.push(steps, HclGetAttr(name))
+    HclRef(root, steps)
 
 // The reference as it is written: `var.region`,
 // `local.tags["env"]`.
 //
 // `""` for an expression that is not a reference.
 pub fn ref_source(e: HclExpr) -> Str []
-    todo("hcl-nv.hclexpr.ref_source")
+    match e
+        HclRef(root, steps) => ref_text(root, steps)
+        _                   => ""
 
 // The root name of a reference, or `""`.
 //
@@ -173,7 +547,9 @@ pub fn ref_source(e: HclExpr) -> Str []
 // `each`, or a resource type. A caller building a dependency graph
 // starts here.
 pub fn ref_root(e: HclExpr) -> Str []
-    todo("hcl-nv.hclexpr.ref_root")
+    match e
+        HclRef(root, _) => root
+        _               => ""
 
 // Every reference anywhere inside an expression, in source order.
 //
@@ -189,7 +565,9 @@ pub fn ref_root(e: HclExpr) -> Str []
 //     println("${list.len(hclexpr.references(HclLiteral(HclNull)))}")   // 0
 // ```
 pub fn references(e: HclExpr) -> [HclExpr] []
-    todo("hcl-nv.hclexpr.references")
+    var out: [HclExpr] = []
+    collect_references(e, var out)
+    out
 
 // Every reference written inside a template's interpolations, in source
 // order.
@@ -206,7 +584,9 @@ pub fn references(e: HclExpr) -> [HclExpr] []
 //     println("${list.len(refs)}")   // 1
 // ```
 pub fn template_references(raw: Str) -> [Str] []
-    todo("hcl-nv.hclexpr.template_references")
+    var out: [Str] = []
+    collect_template_refs(raw, var out)
+    out
 
 // Whether a template's text contains an interpolation or a directive at
 // all.
@@ -222,7 +602,19 @@ pub fn template_references(raw: Str) -> [Str] []
 //     println("${hclexpr.has_interpolation("plain text")}")   // false
 // ```
 pub fn has_interpolation(raw: Str) -> Bool []
-    todo("hcl-nv.hclexpr.has_interpolation")
+    var i = 0
+    var found = false
+    while i < str.len(raw)
+        let b = str.byte_at_or(raw, i, 0)
+        let nxt = str.byte_at_or(raw, i + 1, 0)
+        if (b == '$' or b == '%') and nxt == '{'
+            found = true
+            break
+        if (b == '$' or b == '%') and nxt == b
+            i = i + 2
+        else
+            i = i + 1
+    found
 
 // The expression as HCL's native source text, on one line.
 //
@@ -236,4 +628,11 @@ pub fn has_interpolation(raw: Str) -> Bool []
 //     println(hclexpr.to_source(HclLiteral(HclBool(true))))   // true
 // ```
 pub fn to_source(e: HclExpr) -> Str []
-    todo("hcl-nv.hclexpr.to_source")
+    match e
+        HclLiteral(v)                => hclvalue.to_source(v)
+        HclRef(root, steps)          => ref_text(root, steps)
+        HclIndexExpr(target, key)    => index_source(target, key)
+        HclConditional(c, yes, no)   => conditional_source(c, yes, no)
+        HclTupleExpr(items)          => tuple_expr_source(items)
+        HclObjectExpr(entries)       => object_expr_source(entries)
+        HclTemplate(raw, is_heredoc) => template_source(raw, is_heredoc)

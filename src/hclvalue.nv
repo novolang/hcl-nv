@@ -1,8 +1,5 @@
 // hclvalue — the values a literal expression denotes.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // A NUMBER IS ITS SOURCE TEXT.  HCL's specification says a number is an
 // arbitrary-precision decimal, and configuration files are full of both
 // kinds of number a binary double gets wrong: `0.1`, which has no exact
@@ -21,6 +18,191 @@
 // sorted it would produce a diff nobody asked for.  Duplicates are
 // possible in the syntax and refused by HCL's own evaluation, so a
 // reader has to be able to see both to say so.
+
+use std.json
+use std.str
+use hclerror
+
+// ── Private helpers ─────────────────────────────────────────────────
+
+// The position a fault raised by an accessor answers: there is no text
+// in hand, so there is no line and no column.
+fn no_at() -> HclPos
+    HclPos { offset: 0, line: 0, column: 0 }
+
+// Whether a key can be written as a bare identifier in an object
+// constructor.  The rule is `hclparse.is_identifier`'s, repeated here
+// because hclparse reads values and so cannot be read by them.
+fn is_bare_key(key: Str) -> Bool
+    if str.is_empty(key)
+        return false
+    let first = str.byte_at_or(key, 0, 0)
+    if not is_name_start(first)
+        return false
+    var i = 1
+    var ok = true
+    while i < str.len(key)
+        if not is_name_byte(str.byte_at_or(key, i, 0))
+            ok = false
+            break
+        i = i + 1
+    ok
+
+fn is_name_start(b: Int) -> Bool
+    if b == '_'
+        return true
+    if b >= 'a' and b <= 'z'
+        return true
+    b >= 'A' and b <= 'Z'
+
+fn is_name_byte(b: Int) -> Bool
+    if is_name_start(b)
+        return true
+    if b >= '0' and b <= '9'
+        return true
+    b == '-'
+
+// The digits a number value carries, as an integer, or a refusal.
+//
+// A number with a fraction or an exponent is refused rather than
+// rounded: the caller that wants the rounding writes it, where it can
+// be seen.
+fn int_of_text(text: Str) -> Result<Int, HclFault>
+    if not is_integer_text(text)
+        return Err(HclBadNumber(no_at(), text))
+    match str.to_int(text)
+        Some(n) => Ok(n)
+        None    => Err(HclBadNumber(no_at(), text))
+
+// Whether the digits are an integer's and nothing else.
+fn is_integer_text(text: Str) -> Bool
+    if str.is_empty(text)
+        return false
+    var i = 0
+    if str.byte_at_or(text, 0, 0) == '-'
+        i = 1
+    if i >= str.len(text)
+        return false
+    var ok = true
+    while i < str.len(text)
+        let b = str.byte_at_or(text, i, 0)
+        if b < '0' or b > '9'
+            ok = false
+            break
+        i = i + 1
+    ok
+
+// The first value under a key, or none.
+fn find_value(entries: [HclEntry], key: Str) -> ?HclValue
+    for e in entries
+        if e.key == key
+            return Some(e.value)
+    None
+
+fn count_key(entries: [HclEntry], key: Str) -> Int
+    var n = 0
+    for e in entries
+        if e.key == key
+            n = n + 1
+    n
+
+fn bool_source(b: Bool) -> Str
+    if b
+        return "true"
+    "false"
+
+// A string as HCL's native source: double quoted, with the escapes
+// HCL's own grammar defines and with `${` and `%{` doubled, because a
+// single marker would come back as an interpolation.
+fn quote_text(s: Str) -> Str
+    var parts: [Str] = ["\""]
+    var i = 0
+    while i < str.len(s)
+        let b = str.byte_at_or(s, i, 0)
+        let nxt = str.byte_at_or(s, i + 1, 0)
+        var step = 1
+        match b
+            92               => list.push(parts, "\\\\")
+            34               => list.push(parts, "\\\"")
+            10               => list.push(parts, "\\n")
+            13               => list.push(parts, "\\r")
+            9                => list.push(parts, "\\t")
+            36 if nxt == '{' =>
+                list.push(parts, "\$\${")
+                step = 2
+            37 if nxt == '{' =>
+                list.push(parts, "%%{")
+                step = 2
+            _                => list.push(parts, str.slice(s, i, i + 1))
+        i = i + step
+    list.push(parts, "\"")
+    str.join(parts, "")
+
+// The object keys of HCL's native source: bare where the grammar allows
+// it, quoted where it does not.
+fn key_source(key: Str) -> Str
+    if is_bare_key(key)
+        return key
+    quote_text(key)
+
+fn tuple_source(items: [HclValue]) -> Str
+    var parts: [Str] = []
+    for v in items
+        list.push(parts, to_source(v))
+    "[" + str.join(parts, ", ") + "]"
+
+fn object_source(entries: [HclEntry]) -> Str
+    if list.len(entries) == 0
+        return "{}"
+    var parts: [Str] = []
+    for e in entries
+        list.push(parts, key_source(e.key) + " = " + to_source(e.value))
+    "{ " + str.join(parts, ", ") + " }"
+
+// A number as a JSON value.  An integer keeps its exact value; anything
+// else becomes a double, which is where JSON's own number loses the
+// text the file had.
+fn json_number(text: Str) -> JsonValueH
+    match str.to_int(text)
+        Some(n) => json.int(n)
+        None    => json.float(str.to_float(text) ?? 0.0)
+
+fn json_array(items: [HclValue]) -> JsonValueH
+    var xs: [JsonValueH] = []
+    for v in items
+        list.push(xs, to_json(v))
+    json.array(xs)
+
+fn json_object(entries: [HclEntry]) -> JsonValueH
+    var kvs: [Any] = []
+    for e in entries
+        list.push(kvs, (e.key, to_json(e.value)))
+    json.object(kvs)
+
+fn from_json_list(xs: [JsonValueH]) -> [HclValue]
+    var out: [HclValue] = []
+    for j in xs
+        list.push(out, from_json(j))
+    out
+
+fn from_json_object(j: JsonValueH) -> [HclEntry]
+    var out: [HclEntry] = []
+    for k in json.keys(j)
+        if let Some(v) = json.get(j, k)
+            list.push(out, HclEntry { key: k, value: from_json(v) })
+    out
+
+// The text a JSON number carries.  An integer answers its own decimal
+// digits; anything else is rendered by the JSON writer, at whatever
+// precision it kept.
+//
+// The writer's own text decides, and not `json.to_int`: on the compiled
+// leg that reader truncates a double toward zero where the interpreter
+// answers none, so a fraction would be silently lost and the value
+// would keep digits no document wrote.  Filed as
+// novo/json-get-int-and-to-int-truncate-a-double-where-the-interpreter-answers-none
+fn json_number_text(j: JsonValueH) -> Str
+    json.stringify(j)
 
 // A value a literal expression denotes.
 //
@@ -65,7 +247,13 @@ pub struct HclEntry
 // The kind's name, as the HCL specification writes it: `"null"`,
 // `"bool"`, `"number"`, `"string"`, `"tuple"`, `"object"`.
 pub fn type_name(v: HclValue) -> Str []
-    todo("hcl-nv.hclvalue.type_name")
+    match v
+        HclNull      => "null"
+        HclBool(_)   => "bool"
+        HclNumber(_) => "number"
+        HclString(_) => "string"
+        HclTuple(_)  => "tuple"
+        HclObject(_) => "object"
 
 // A number value from the digits a file wrote.
 //
@@ -80,24 +268,26 @@ pub fn type_name(v: HclValue) -> Str []
 //     println(hclvalue.number_text(hclvalue.number("1.50")))   // 1.50
 // ```
 pub fn number(text: Str) -> HclValue []
-    todo("hcl-nv.hclvalue.number")
+    HclNumber(text)
 
 // The digits a number value carries, or `""` for a value of another
 // kind.
 pub fn number_text(v: HclValue) -> Str []
-    todo("hcl-nv.hclvalue.number_text")
+    match v
+        HclNumber(text) => text
+        _               => ""
 
 // A string value.
 pub fn string(v: Str) -> HclValue []
-    todo("hcl-nv.hclvalue.string")
+    HclString(v)
 
 // An object value from its entries, in the order given.
 pub fn object(entries: [HclEntry]) -> HclValue []
-    todo("hcl-nv.hclvalue.object")
+    HclObject(entries)
 
 // One object entry.
 pub fn entry(key: Str, value: HclValue) -> HclEntry []
-    todo("hcl-nv.hclvalue.entry")
+    HclEntry { key: key, value: value }
 
 // The boolean a value holds, or `HclWrongShape`.
 //
@@ -110,11 +300,15 @@ pub fn entry(key: Str, value: HclValue) -> HclEntry []
 //         Err(e) => println(e.message())
 // ```
 pub fn as_bool(v: HclValue) -> Result<Bool, HclFault> []
-    todo("hcl-nv.hclvalue.as_bool")
+    match v
+        HclBool(b) => Ok(b)
+        _          => Err(HclWrongShape(no_at(), "bool", type_name(v)))
 
 // The string a value holds, or `HclWrongShape`.
 pub fn as_str(v: HclValue) -> Result<Str, HclFault> []
-    todo("hcl-nv.hclvalue.as_str")
+    match v
+        HclString(s) => Ok(s)
+        _            => Err(HclWrongShape(no_at(), "string", type_name(v)))
 
 // A number value as an integer, or `HclBadNumber`.
 //
@@ -132,22 +326,33 @@ pub fn as_str(v: HclValue) -> Result<Str, HclFault> []
 //         Err(e) => println(e.message())
 // ```
 pub fn as_int(v: HclValue) -> Result<Int, HclFault> []
-    todo("hcl-nv.hclvalue.as_int")
+    match v
+        HclNumber(text) => int_of_text(text)
+        _               => Err(HclWrongShape(no_at(), "number", type_name(v)))
 
 // A number value as a double, or `HclBadNumber`.
 //
 // This is where precision is lost, and it is lost at a call the caller
 // wrote rather than at a parse it did not see.
 pub fn as_float(v: HclValue) -> Result<Float, HclFault> []
-    todo("hcl-nv.hclvalue.as_float")
+    match v
+        HclNumber(text) =>
+            match str.to_float(text)
+                Some(f) => Ok(f)
+                None    => Err(HclBadNumber(no_at(), text))
+        _               => Err(HclWrongShape(no_at(), "number", type_name(v)))
 
 // The tuple a value holds, or `HclWrongShape`.
 pub fn as_tuple(v: HclValue) -> Result<[HclValue], HclFault> []
-    todo("hcl-nv.hclvalue.as_tuple")
+    match v
+        HclTuple(items) => Ok(items[:])
+        _               => Err(HclWrongShape(no_at(), "tuple", type_name(v)))
 
 // The object entries a value holds, or `HclWrongShape`.
 pub fn as_object(v: HclValue) -> Result<[HclEntry], HclFault> []
-    todo("hcl-nv.hclvalue.as_object")
+    match v
+        HclObject(entries) => Ok(entries[:])
+        _                  => Err(HclWrongShape(no_at(), "object", type_name(v)))
 
 // The value under a key in an object value, or `HclNoSuchName`.
 //
@@ -163,18 +368,27 @@ pub fn as_object(v: HclValue) -> Result<[HclEntry], HclFault> []
 //         Err(e) => println(e.message())
 // ```
 pub fn get(v: HclValue, key: Str) -> Result<HclValue, HclFault> []
-    todo("hcl-nv.hclvalue.get")
+    match v
+        HclObject(entries) =>
+            match find_value(entries, key)
+                Some(found) => Ok(found)
+                None        => Err(HclNoSuchName(key))
+        _                  => Err(HclWrongShape(no_at(), "object", type_name(v)))
 
 // The same lookup as an option, for a caller with a default in hand.
 pub fn lookup(v: HclValue, key: Str) -> ?HclValue []
-    todo("hcl-nv.hclvalue.lookup")
+    match v
+        HclObject(entries) => find_value(entries, key)
+        _                  => None
 
 // How many entries of an object carry this key.
 //
 // The duplicate detector.  HCL's own evaluation refuses a duplicate, so
 // a file that has one is a file somebody has to be told about.
 pub fn count_of(v: HclValue, key: Str) -> Int []
-    todo("hcl-nv.hclvalue.count_of")
+    match v
+        HclObject(entries) => count_key(entries, key)
+        _                  => 0
 
 // The value as HCL's native source text, on one line.
 //
@@ -189,7 +403,13 @@ pub fn count_of(v: HclValue, key: Str) -> Int []
 //     println(hclvalue.to_source(hclvalue.number("1.50")))   // 1.50
 // ```
 pub fn to_source(v: HclValue) -> Str []
-    todo("hcl-nv.hclvalue.to_source")
+    match v
+        HclNull         => "null"
+        HclBool(b)      => bool_source(b)
+        HclNumber(text) => text
+        HclString(s)    => quote_text(s)
+        HclTuple(items) => tuple_source(items)
+        HclObject(es)   => object_source(es)
 
 // The value as a JSON value.
 //
@@ -197,7 +417,13 @@ pub fn to_source(v: HclValue) -> Str []
 // lost — JSON's own number is a double once anything reads it — and
 // that loss is named here rather than discovered later.
 pub fn to_json(v: HclValue) -> JsonValueH []
-    todo("hcl-nv.hclvalue.to_json")
+    match v
+        HclNull         => json.null()
+        HclBool(b)      => json.bool(b)
+        HclNumber(text) => json_number(text)
+        HclString(s)    => json.string(s)
+        HclTuple(items) => json_array(items)
+        HclObject(es)   => json_object(es)
 
 // A value from a JSON value.
 //
@@ -215,4 +441,10 @@ pub fn to_json(v: HclValue) -> JsonValueH []
 //         Some(j) => println(hclvalue.type_name(hclvalue.from_json(j)))   // object
 // ```
 pub fn from_json(j: JsonValueH) -> HclValue []
-    todo("hcl-nv.hclvalue.from_json")
+    match json.type_of(j)
+        "null"    => HclNull
+        "boolean" => HclBool(json.to_bool(j) ?? false)
+        "number"  => HclNumber(json_number_text(j))
+        "string"  => HclString(json.to_str(j) ?? "")
+        "array"   => HclTuple(from_json_list(json.to_list(j) ?? []))
+        _         => HclObject(from_json_object(j))

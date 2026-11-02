@@ -1,0 +1,57 @@
+// hostile_tests.nv — nesting a few hundred kilobytes deep.
+
+use std.test
+use std.list
+use hclparse
+use hclexpr
+
+fn settled(r: Result<HclBody, HclFault>) -> Bool []
+    match r
+        Ok(_)  => true
+        Err(_) => true
+
+fn refused(r: Result<HclBody, HclFault>) -> Bool []
+    match r
+        Err(_) => true
+        Ok(_)  => false
+
+@test
+fn test_deep_expression_nesting_is_refused() [io]
+    test.case("tuples")
+    test.assert(refused(hclparse.parse("a = " + "[".repeat(200000) + "]".repeat(200000) + "\n")))
+    test.case("objects")
+    test.assert(refused(hclparse.parse("a = " + "{a = ".repeat(100000) + "1" + "}".repeat(100000) + "\n")))
+    test.case("parentheses")
+    test.assert(refused(hclparse.parse("a = " + "(".repeat(200000) + "1" + ")".repeat(200000) + "\n")))
+    test.case("conditionals")
+    test.assert(refused(hclparse.parse("a = " + "x ? ".repeat(100000) + "1" + " : 2".repeat(100000) + "\n")))
+    test.case("the expression entry point")
+    match hclparse.parse_expr("[".repeat(200000) + "]".repeat(200000))
+        Err(_) => test.assert(true)
+        Ok(_)  => test.assert(false)
+
+@test
+fn test_deep_block_nesting_is_refused() [io]
+    test.assert(refused(hclparse.parse("a {\n".repeat(100000) + "}\n".repeat(100000))))
+
+@test
+fn test_honest_nesting_still_parses() [io]
+    test.case("sixty levels of tuples")
+    test.assert(not refused(hclparse.parse("a = " + "[".repeat(60) + "]".repeat(60) + "\n")))
+    test.case("sixty blocks")
+    test.assert(not refused(hclparse.parse("a {\n".repeat(60) + "}\n".repeat(60))))
+    test.case("the partial reader keeps reading after many refused constructs")
+    var text = ""
+    for i in 0..300
+        text = text + "x${i} = f(1)\n"
+    text = text + "y = [[1]]\n"
+    match hclparse.parse_partial(text)
+        Ok(r)  => test.assert(list.len(r.skipped) == 300)
+        Err(_) => test.assert(false)
+
+@test
+fn test_other_entry_points_survive_deep_input() [io]
+    test.case("template references")
+    test.assert(list.len(hclexpr.template_references("\${".repeat(100000) + "a" + "}".repeat(100000))) >= 0)
+    test.case("a template inside an attribute")
+    test.assert(settled(hclparse.parse("a = \"" + "\${".repeat(100000) + "a" + "}".repeat(100000) + "\"\n")))

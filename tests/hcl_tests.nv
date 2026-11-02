@@ -1,22 +1,14 @@
 // hcl_tests.nv — the API suite, written against the signatures.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: hcl-nv.<module>.<fn>`.
-// That is the expected state of an interface release: the compiler has
-// checked every signature, every type and every effect row, and nothing
-// else has been checked because there is nothing else yet.
-//
 // THE CASES COME FROM THE SPECIFICATION AND FROM HCL'S OWN SUITE.  The
 // HCL repository carries `hclsyntax/parser_test.go` and a directory of
 // `.hcl` / `.json` pairs under `specsuite`, which is the conformance
 // suite both the Go implementation and the Rust one are measured
 // against: each case is a source file, the values it should produce and
 // the diagnostics it should raise.  The cases below are reduced from
-// the specification's own examples and from that suite, and the whole
-// of `specsuite` becomes a generated run beside this one when the
-// implementation lands — minus the cases whose expected value comes
-// from evaluating a function call, which this package refuses by
-// design.
+// the specification's own examples and from that suite — minus the
+// cases whose expected value comes from evaluating a function call,
+// which this package refuses by design.
 
 use std.test
 use std.list
@@ -109,7 +101,7 @@ fn test_a_duplicate_attribute_is_refused_at_the_parse()
         Ok(_)  => test.fail("a duplicate attribute is a refusal")
         Err(e) =>
             test.assert_eq(hclerror.code_of(e), "duplicate-attribute")
-            test.assert(hclerror.is_unsupported(e) == false)
+            test.assert(not hclerror.is_unsupported(e))
     // A body a caller assembled itself has not been through that check.
     let hand = hclbody.body_of([
         HclAttr(hclbody.attribute("a", hclexpr.literal(hclvalue.number("1")))),
@@ -179,10 +171,10 @@ fn test_a_syntax_error_is_a_different_kind_of_refusal()
     match hclparse.parse("a = {\n")
         Ok(_)  => test.fail("that brace is never closed")
         Err(e) =>
-            test.assert(hclerror.is_unsupported(e) == false)
+            test.assert(not hclerror.is_unsupported(e))
             test.assert(str.len(e.message()) > 0)
     test.assert(hclparse.is_valid("a = 1\n"))
-    test.assert(hclparse.is_valid("a = {\n") == false)
+    test.assert(not hclparse.is_valid("a = {\n"))
 
 @test
 fn test_every_unsupported_construct_in_a_file_is_reported_at_once()
@@ -195,7 +187,7 @@ fn test_every_unsupported_construct_in_a_file_is_reported_at_once()
     // A file that does not parse has no reliable answer to give.
     match hclparse.unsupported("a = {\n")
         Ok(_)  => test.fail("that file does not parse")
-        Err(e) => test.assert(hclerror.is_unsupported(e) == false)
+        Err(e) => test.assert(not hclerror.is_unsupported(e))
 
 @test
 fn test_a_partial_parse_keeps_what_it_understands()
@@ -211,10 +203,10 @@ fn test_only_a_literal_expression_has_a_value()
     // `Result` because a caller told `None` would still have to find
     // out why.
     test.assert(hclexpr.is_literal(HclLiteral(HclBool(true))))
-    test.assert(hclexpr.is_literal(HclRef("var", [])) == false)
+    test.assert(not hclexpr.is_literal(HclRef("var", [])))
     // The case a shallow check gets wrong: a tuple holding a reference.
-    test.assert(hclexpr.is_literal(
-        HclTupleExpr([HclLiteral(HclNull), HclRef("var", [])])) == false)
+    test.assert(not hclexpr.is_literal(
+        HclTupleExpr([HclLiteral(HclNull), HclRef("var", [])])))
     match hclexpr.value_of(HclLiteral(HclBool(true)))
         Err(e) => test.fail(e.message())
         Ok(v)  => test.assert_eq(hclvalue.type_name(v), "bool")
@@ -249,7 +241,7 @@ fn test_the_references_of_an_expression_are_what_a_dependency_graph_needs()
     // be invisible — and a template is where most of them are.
     let refs = hclexpr.template_references("hello \${var.name} and \${var.other}")
     test.assert_eq(list.len(refs), 2)
-    test.assert(hclexpr.has_interpolation("plain text") == false)
+    test.assert(not hclexpr.has_interpolation("plain text"))
     test.assert(hclexpr.has_interpolation("hi \${var.x}"))
 
 @test
@@ -415,7 +407,7 @@ fn test_a_body_writes_back_into_the_json_form()
         Err(e) => test.fail(e.message())
         Ok(j)  => test.assert_eq(json.type_of(j), "object")
     test.assert(hcljson.is_json_syntax("{\"a\": 1}"))
-    test.assert(hcljson.is_json_syntax("a = 1") == false)
+    test.assert(not hcljson.is_json_syntax("a = 1"))
 
 // ── The native writer ───────────────────────────────────────────────
 
@@ -427,9 +419,9 @@ fn test_the_writer_produces_one_canonical_layout()
         Err(e) => test.fail(e.message())
         Ok(t)  => test.assert_eq(t, "a = 1\n")
     test.assert(hclwrite.is_canonical("a = 1\n"))
-    test.assert(hclwrite.is_canonical("a=1\n") == false)
+    test.assert(not hclwrite.is_canonical("a=1\n"))
     // A file that is not HCL is not canonical HCL either.
-    test.assert(hclwrite.is_canonical("a = {\n") == false)
+    test.assert(not hclwrite.is_canonical("a = {\n"))
 
 @test
 fn test_a_formatter_never_silently_drops_what_it_cannot_hold()
@@ -454,7 +446,7 @@ fn test_a_label_is_quoted_when_it_has_to_be()
     test.assert_eq(hclwrite.label_source("aws_instance", true), "\"aws_instance\"")
     test.assert_eq(hclwrite.label_source("has space", false), "\"has space\"")
     test.assert(hclparse.is_identifier("aws-instance"))
-    test.assert(hclparse.is_identifier("2fast") == false)
+    test.assert(not hclparse.is_identifier("2fast"))
 
 @test
 fn test_quoting_escapes_the_interpolation_marker_too()

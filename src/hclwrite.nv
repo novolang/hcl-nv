@@ -1,8 +1,5 @@
 // hclwrite — a body back to the native syntax.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE LAYOUT IS CANONICAL, AND A ROUND TRIP IS NOT BYTE FOR BYTE.  This
 // writer produces one layout: two spaces of indentation per level, one
 // space either side of an `=`, one blank line between blocks and none
@@ -24,9 +21,91 @@
 // reviewer would notice.
 //
 // WHAT IS NOT: blank lines the author wrote, alignment of `=` across a
-// group of attributes, comments on the same line as an item, and the
-// choice between `#` and `//` — comments are written back with `#`,
-// which is the form HCL's own formatter produces.
+// group of attributes, comments on the same line as an item, a comment
+// with no item below it — a comment at the very end of a body has
+// nowhere to attach, and the parser gives it to nobody — and the choice
+// between `#` and `//` — comments are written back with `#`, which is
+// the form HCL's own formatter produces.
+
+use std.str
+use hclerror
+use hclbody
+use hclexpr
+use hclvalue
+use hclparse
+
+// ── Private helpers ─────────────────────────────────────────────────
+
+// The spaces one level of indentation costs, repeated.
+fn indent_of(depth: Int) -> Str
+    var parts: [Str] = []
+    var n = 0
+    while n < depth * indent_width()
+        list.push(parts, " ")
+        n = n + 1
+    str.join(parts, "")
+
+// A comment line, with its marker put back the way HCL's own formatter
+// writes it.
+fn push_comment(c: Str, depth: Int, var out: [Str]) -> Int
+    if str.is_empty(c)
+        list.push(out, indent_of(depth) + "#")
+    else
+        list.push(out, indent_of(depth) + "# " + c)
+    list.len(out)
+
+fn collect_attr(a: HclAttribute, depth: Int, var out: [Str]) -> Int
+    for c in a.comments
+        push_comment(c, depth, var out)
+    list.push(out, indent_of(depth) + a.name + " = " + hclexpr.to_source(a.value))
+    list.len(out)
+
+// The block's own header line: its type and its labels, each written
+// the way it was written.
+fn header_text(b: HclBlock) -> Str
+    var parts: [Str] = [b.kind]
+    for i in 0..list.len(b.labels)
+        list.push(parts, label_source(list.get(b.labels, i), list.get(b.quoted, i, true)))
+    str.join(parts, " ")
+
+fn collect_block(b: HclBlock, depth: Int, var out: [Str]) -> Int
+    for c in b.comments
+        push_comment(c, depth, var out)
+    list.push(out, indent_of(depth) + header_text(b) + " {")
+    collect_lines(b.body, depth + 1, var out)
+    list.push(out, indent_of(depth) + "}")
+    list.len(out)
+
+fn item_is_block(item: HclItem) -> Bool
+    match item
+        HclBlockItem(_) => true
+        HclAttr(_)      => false
+
+fn item_lines(item: HclItem, depth: Int, var out: [Str]) -> Int
+    match item
+        HclAttr(a)      => collect_attr(a, depth, var out)
+        HclBlockItem(b) => collect_block(b, depth, var out)
+
+// Every line of a body at a depth: the items in source order, one blank
+// line between blocks and none between attributes.
+fn collect_lines(body: HclBody, depth: Int, var out: [Str]) -> Int
+    var first = true
+    var after_block = false
+    for item in body.items
+        let block = item_is_block(item)
+        if not first and (after_block or block)
+            list.push(out, "")
+        let _ = item_lines(item, depth, var out)
+        first = false
+        after_block = block
+    list.len(out)
+
+fn body_text(body: HclBody, depth: Int) -> Str
+    var lines: [Str] = []
+    let _ = collect_lines(body, depth, var lines)
+    if list.len(lines) == 0
+        return ""
+    str.join(lines, "\n") + "\n"
 
 // The body as HCL's native syntax.
 //
@@ -40,14 +119,14 @@
 //     println(hclwrite.write(hclbody.body()))   // (empty)
 // ```
 pub fn write(body: HclBody) -> Str []
-    todo("hcl-nv.hclwrite.write")
+    body_text(body, 0)
 
 // The body as native syntax, indented as if it were nested this deep.
 //
 // For a caller assembling a file out of pieces, and for showing one
 // block in a message with the surrounding indentation it would have.
 pub fn write_indented(body: HclBody, depth: Int) -> Str []
-    todo("hcl-nv.hclwrite.write_indented")
+    body_text(body, depth)
 
 // One block as native syntax, with its comments above it.
 //
@@ -59,7 +138,9 @@ pub fn write_indented(body: HclBody, depth: Int) -> Str []
 //     println(hclwrite.write_block(hclbody.block("terraform", [])))
 // ```
 pub fn write_block(b: HclBlock) -> Str []
-    todo("hcl-nv.hclwrite.write_block")
+    var lines: [Str] = []
+    let _ = collect_block(b, 0, var lines)
+    str.join(lines, "\n") + "\n"
 
 // One attribute as native syntax, with its comments above it.
 //
@@ -72,7 +153,9 @@ pub fn write_block(b: HclBlock) -> Str []
 //     println(hclwrite.write_attr(hclbody.attribute("a", hclexpr.literal(HclBool(true)))))
 // ```
 pub fn write_attr(a: HclAttribute) -> Str []
-    todo("hcl-nv.hclwrite.write_attr")
+    var lines: [Str] = []
+    let _ = collect_attr(a, 0, var lines)
+    str.join(lines, "\n") + "\n"
 
 // Whether the text is already what `write` would produce for the body
 // it parses to.
@@ -88,7 +171,9 @@ pub fn write_attr(a: HclAttribute) -> Str []
 //     println("${hclwrite.is_canonical("a = 1\n")}")   // true
 // ```
 pub fn is_canonical(text: Str) -> Bool []
-    todo("hcl-nv.hclwrite.is_canonical")
+    match hclparse.parse(text)
+        Err(_) => false
+        Ok(b)  => write(b) == text
 
 // The text reformatted: parsed and written back.
 //
@@ -106,7 +191,8 @@ pub fn is_canonical(text: Str) -> Bool []
 //         Err(e) => println(e.message())
 // ```
 pub fn format(text: Str) -> Result<Str, HclFault> []
-    todo("hcl-nv.hclwrite.format")
+    let b = hclparse.parse(text)!
+    Ok(write(b))
 
 // A block label as it must be written: quoted when it is not an HCL
 // identifier, and quoted when the block was read with it quoted.
@@ -122,7 +208,9 @@ pub fn format(text: Str) -> Result<Str, HclFault> []
 //     println(hclwrite.label_source("has space", false))      // "has space"
 // ```
 pub fn label_source(label: Str, quoted: Bool) -> Str []
-    todo("hcl-nv.hclwrite.label_source")
+    if quoted or not hclparse.is_identifier(label)
+        return quote(label)
+    label
 
 // A string as an HCL quoted template, escaped.
 //
@@ -137,7 +225,7 @@ pub fn label_source(label: Str, quoted: Bool) -> Str []
 //     println(hclwrite.quote("a\"b"))
 // ```
 pub fn quote(s: Str) -> Str []
-    todo("hcl-nv.hclwrite.quote")
+    hclvalue.to_source(HclString(s))
 
 // How many spaces one level of indentation costs.
 //
@@ -153,4 +241,4 @@ pub fn quote(s: Str) -> Str []
 //     println("${hclwrite.indent_width()}")   // 2
 // ```
 pub fn indent_width() -> Int []
-    todo("hcl-nv.hclwrite.indent_width")
+    2

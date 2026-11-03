@@ -5,7 +5,7 @@ All notable changes to hcl-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
-## Unreleased
+## 0.1.0 — 2026-11-03
 
 ### Changed
 
@@ -14,6 +14,8 @@ with the pre-1.0 rule that a breaking change bumps the MINOR number.
 ### Fixed
 
 - `hclparse` refuses expressions and blocks nested more than 128 deep with `HclTooDeep`.
+
+This release requires novo 0.23.0 or later.
 
 ## [0.1.0] — 2026-10-13
 
@@ -163,6 +165,10 @@ pass, and the API page compiles 51.
   conformance suite; the cases whose expected value comes from
   evaluating a function call stay out, because this package refuses
   every function call by design.
+
+## 0.0.2 — 2026-10-25
+
+A file that names a sibling module's type, function or constant now has the `use` line for that module (E2033, E2003).  No signature and no behaviour changed.
 
 ## [0.0.1]
 

@@ -40,19 +40,8 @@ use hclvalue
 fn no_at() -> HclPos
     HclPos { offset: 0, line: 0, column: 0 }
 
-fn is_name_start(b: Int) -> Bool
-    if b == '_'
-        return true
-    if b >= 'a' and b <= 'z'
-        return true
-    b >= 'A' and b <= 'Z'
-
 fn is_name_byte(b: Int) -> Bool
-    if is_name_start(b)
-        return true
-    if b >= '0' and b <= '9'
-        return true
-    b == '-'
+    ascii.is_ident(b) or b == '-'
 
 // A reference as it is written: the root, then the traversal, with no
 // separator of its own because every step carries one.
@@ -183,7 +172,7 @@ fn walk_template(raw: Str, var out: [HclExpr]) -> Int
 
 // Whether a byte can begin a reference's root name.
 fn ref_root_start(b: Int) -> Bool
-    is_name_start(b)
+    ascii.is_ident_start(b)
 
 // Append every reference written inside the interpolations and
 // directives of a template's text.
@@ -259,18 +248,18 @@ fn ref_text_at(text: Str, start: Int) -> (Str, Int)
     loop
         let b = str.byte_at_or(text, j, 0)
         match b
-            46 if is_name_start(str.byte_at_or(text, j + 1, 0)) =>
+            46 if ascii.is_ident_start(str.byte_at_or(text, j + 1, 0)) =>
                 j = j + 1
                 while j < str.len(text) and is_name_byte(str.byte_at_or(text, j, 0))
                     j = j + 1
                 end = j
-            91                                                  =>
+            91                                                         =>
                 let (has_key, next) = index_end(text, j)
                 if not has_key
                     break
                 end = next
                 j = next
-            _                                                   =>
+            _                                                          =>
                 break
     (str.slice(text, start, end), end)
 

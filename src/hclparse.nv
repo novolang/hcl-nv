@@ -124,40 +124,16 @@ fn advance(var p: Parser, n: Int)
         p.pos = p.pos + 1
         i = i + 1
 
-fn is_digit(b: Int) -> Bool
-    b >= '0' and b <= '9'
-
 fn is_hspace(b: Int) -> Bool
     b == ' ' or b == '\t' or b == '\r'
 
-fn is_name_start(b: Int) -> Bool
-    if b == '_'
-        return true
-    if b >= 'a' and b <= 'z'
-        return true
-    b >= 'A' and b <= 'Z'
-
 fn is_name_byte(b: Int) -> Bool
-    if is_name_start(b)
-        return true
-    if is_digit(b)
-        return true
-    b == '-'
-
-fn is_hex(b: Int) -> Bool
-    is_digit(b) or b >= 'a' and b <= 'f' or b >= 'A' and b <= 'F'
-
-fn hex_value(b: Int) -> Int
-    if is_digit(b)
-        return b - '0'
-    if b >= 'a' and b <= 'f'
-        return b - 'a' + 10
-    b - 'A' + 10
+    ascii.is_ident(b) or b == '-'
 
 // How many of the next `n` bytes are hex digits.
 fn count_hex(text: Str, from: Int, n: Int) -> Int
     var i = 0
-    while i < n and is_hex(str.byte_at_or(text, from + i, 0))
+    while i < n and ascii.is_hex_digit(str.byte_at_or(text, from + i, 0))
         i = i + 1
     i
 
@@ -368,8 +344,8 @@ fn skip_trivia(var p: Parser, var out: [Str])
 // The identifier at the cursor.
 fn read_name(var p: Parser) -> Result<Str, HclFault>
     let at = here(p)
-    if not is_name_start(peek(p))
-        if is_digit(peek(p))
+    if not ascii.is_ident_start(peek(p))
+        if ascii.is_digit(peek(p))
             return Err(HclBadIdentifier(at, describe_at(p, p.pos)))
         return Err(HclUnexpectedChar(at, describe_at(p, p.pos)))
     let from = p.pos
@@ -429,7 +405,7 @@ fn code_point_hex_at(text: Str, from: Int, width: Int) -> Int
     var cp = 0
     var n = 0
     while n < width
-        cp = cp * 16 + hex_value(str.byte_at_or(text, i, 0))
+        cp = cp * 16 + ascii.hex_value(str.byte_at_or(text, i, 0))
         i = i + 1
         n = n + 1
     cp
@@ -536,17 +512,17 @@ fn read_number_text(p: Parser) -> Str
     var i = p.pos
     if str.byte_at_or(p.text, i, 0) == '-'
         i = i + 1
-    while is_digit(str.byte_at_or(p.text, i, 0))
+    while ascii.is_digit(str.byte_at_or(p.text, i, 0))
         i = i + 1
-    if str.byte_at_or(p.text, i, 0) == '.' and is_digit(str.byte_at_or(p.text, i + 1, 0))
+    if str.byte_at_or(p.text, i, 0) == '.' and ascii.is_digit(str.byte_at_or(p.text, i + 1, 0))
         i = i + 1
-        while is_digit(str.byte_at_or(p.text, i, 0))
+        while ascii.is_digit(str.byte_at_or(p.text, i, 0))
             i = i + 1
     if exponent_follows(p.text, i)
         i = i + 1
         if str.byte_at_or(p.text, i, 0) == '+' or str.byte_at_or(p.text, i, 0) == '-'
             i = i + 1
-        while is_digit(str.byte_at_or(p.text, i, 0))
+        while ascii.is_digit(str.byte_at_or(p.text, i, 0))
             i = i + 1
     str.slice(p.text, from, i)
 
@@ -556,10 +532,10 @@ fn exponent_follows(text: Str, i: Int) -> Bool
     let b = str.byte_at_or(text, i, 0)
     if b != 'e' and b != 'E'
         return false
-    if is_digit(str.byte_at_or(text, i + 1, 0))
+    if ascii.is_digit(str.byte_at_or(text, i + 1, 0))
         return true
     let sign = str.byte_at_or(text, i + 1, 0)
-    (sign == '+' or sign == '-') and is_digit(str.byte_at_or(text, i + 2, 0))
+    (sign == '+' or sign == '-') and ascii.is_digit(str.byte_at_or(text, i + 2, 0))
 
 // Whether the identifier at the cursor is the `for` of a `for`
 // expression, which HCL writes inside a tuple or an object constructor.
@@ -660,7 +636,7 @@ fn read_primary(var p: Parser) -> Result<HclExpr, HclFault>
         return read_string_expr(var p, at)
     if b == '<' and peek_at(p, 1) == '<'
         return read_heredoc(var p, at)
-    if is_digit(b) or b == '-' and is_digit(peek_at(p, 1))
+    if ascii.is_digit(b) or b == '-' and ascii.is_digit(peek_at(p, 1))
         let digits = read_number_text(p)
         advance(var p, str.len(digits))
         return Ok(HclLiteral(hclvalue.number(digits)))
@@ -670,7 +646,7 @@ fn read_primary(var p: Parser) -> Result<HclExpr, HclFault>
         return read_object(var p, at)
     if b == '('
         return read_group(var p, at)
-    if is_name_start(b)
+    if ascii.is_ident_start(b)
         return read_named(var p, at)
     if operator_at(p) != None
         return Err(HclOperatorUnsupported(at, operator_text(p)))
@@ -832,10 +808,10 @@ fn read_object_key(var p: Parser) -> Result<HclExpr, HclFault>
     let b = peek(p)
     let at = here(p)
     match b
-        34                    => key_from_quoted(at, read_quoted(var p, at)!)
-        _ if is_name_start(b) => Ok(HclLiteral(hclvalue.string(read_name(var p)!)))
-        40                    => read_group(var p, at)
-        _                     => Err(HclUnexpectedChar(at, describe_at(p, p.pos)))
+        34                           => key_from_quoted(at, read_quoted(var p, at)!)
+        _ if ascii.is_ident_start(b) => Ok(HclLiteral(hclvalue.string(read_name(var p)!)))
+        40                           => read_group(var p, at)
+        _                            => Err(HclUnexpectedChar(at, describe_at(p, p.pos)))
 
 fn key_from_quoted(at: HclPos, q: Quoted) -> Result<HclExpr, HclFault>
     if hclexpr.has_interpolation(q.raw)
@@ -1039,13 +1015,13 @@ fn read_labels(var p: Parser, var labels: [Str], var quoted: [Bool]) -> Result<I
         skip_hspace(var p)
         let b = peek(p)
         match b
-            34                    =>
+            34                           =>
                 list.push(labels, read_label_quoted(var p)!)
                 list.push(quoted, true)
-            _ if is_name_start(b) =>
+            _ if ascii.is_ident_start(b) =>
                 list.push(labels, read_name(var p)!)
                 list.push(quoted, false)
-            _                     =>
+            _                            =>
                 break
     Ok(list.len(labels))
 
@@ -1240,7 +1216,7 @@ pub fn strip_heredoc_indent(text: Str) -> Str []
 pub fn is_identifier(name: Str) -> Bool []
     if str.is_empty(name)
         return false
-    if not is_name_start(str.byte_at_or(name, 0, 0))
+    if not ascii.is_ident_start(str.byte_at_or(name, 0, 0))
         return false
     var i = 1
     var ok = true

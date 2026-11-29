@@ -37,7 +37,7 @@ fn is_bare_key(key: Str) -> Bool
     if str.is_empty(key)
         return false
     let first = str.byte_at_or(key, 0, 0)
-    if not is_name_start(first)
+    if not ascii.is_ident_start(first)
         return false
     var i = 1
     var ok = true
@@ -48,19 +48,8 @@ fn is_bare_key(key: Str) -> Bool
         i = i + 1
     ok
 
-fn is_name_start(b: Int) -> Bool
-    if b == '_'
-        return true
-    if b >= 'a' and b <= 'z'
-        return true
-    b >= 'A' and b <= 'Z'
-
 fn is_name_byte(b: Int) -> Bool
-    if is_name_start(b)
-        return true
-    if b >= '0' and b <= '9'
-        return true
-    b == '-'
+    ascii.is_ident(b) or b == '-'
 
 // The digits a number value carries, as an integer, or a refusal.
 //

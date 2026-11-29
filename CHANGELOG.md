@@ -5,6 +5,14 @@ All notable changes to hcl-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.1 — 2026-11-29
+
+### Changed
+
+- Internal: the byte classes of the parser call `ascii.is_digit`, `ascii.is_hex_digit`, `ascii.is_ident_start`, `ascii.is_ident` and `ascii.hex_value` in place of the private `is_digit`, `is_hex`, `hex_value` and `is_name_start` of `hclparse`, `hclexpr` and `hclvalue`. No public signature and no answer changed.
+
+This release requires novo 0.26.3 or later.
+
 ## 0.1.0 — 2026-11-03
 
 ### Changed
